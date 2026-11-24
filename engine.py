@@ -1122,6 +1122,9 @@ class MuseEngine:
     )
 
     def _send(self, prompt: str):
+        # Textareas expose LF line breaks. Normalize pasted CRLF/CR before both
+        # insertion and exact verification, retaining all other prompt content.
+        prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
         # 1. 确保 textarea 滚动到视口中央并获得真实焦点
         try:
             self.page.js("""(function(){
@@ -1149,50 +1152,24 @@ class MuseEngine:
                             "button": "left", "clickCount": 1})
         time.sleep(0.1)
 
-        # 触发 React 18 原型 setter 以及 input/change 事件以同步发送按钮状态
-        # （对于 DeepSeek/Codex 等 100KB+ 超长上下文，直接走原型 setter 仅需 <1s，避免 Input.insertText 逐字注入卡死）
-        _SETTER_JS = (
-            "(function(t){var ta=document.querySelector('textarea');"
-            "if(!ta) return 0;"
-            "ta.focus();"
-            "var s=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;"
-            "s.call(ta,t);"
-            "ta.dispatchEvent(new Event('input',{bubbles:true}));"
-            "ta.dispatchEvent(new Event('change',{bubbles:true}));"
-            "return (ta.value||'').length;})(%s)")
-        val_len = self.page.js(_SETTER_JS % json.dumps(prompt)) or 0
-        if not val_len and len(prompt) < 500:
-            self.page.send("Input.insertText", {"text": prompt})
-            self.page.js(_SETTER_JS % json.dumps(prompt))
-
-        # 等待发送按钮就绪并点击
+        # CDP inserts the complete string in one trusted input event. A DOM setter
+        # can change textarea.value without updating the live composer's draft.
+        self.page.send("Input.dispatchKeyEvent", {
+            "type": "keyDown", "key": "a", "code": "KeyA", "modifiers": 2,
+            "windowsVirtualKeyCode": 65})
+        self.page.send("Input.dispatchKeyEvent", {
+            "type": "keyUp", "key": "a", "code": "KeyA", "modifiers": 2,
+            "windowsVirtualKeyCode": 65})
+        self.page.send("Input.insertText", {"text": prompt})
         clicked = "no-button"
-        t_deadline = time.time() + 3.0
+        t_deadline = time.time() + 8.0
         while time.time() < t_deadline:
-            res = self._click_send()
-            if res == "clicked":
-                clicked = "clicked"
+            if self.page.js("(document.querySelector('textarea')||{value:''}).value") != prompt:
+                raise MuseGenerationError("提示词输入未确认，已停止生成")
+            clicked = self._click_send()
+            if clicked == "clicked":
                 break
-            time.sleep(0.08)
-
-        if clicked != "clicked":
-            # 兜底：Ctrl+Enter 或普通 Enter
-            for combo in ({"modifiers": 1}, {}):
-                for t in ("keyDown", "char", "keyUp"):
-                    params = {"type": t, "key": "Enter", "code": "Enter",
-                              "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
-                              "modifiers": combo.get("modifiers", 0)}
-                    if t == "char":
-                        params["text"] = "\r"
-                        params["unmodifiedText"] = "\r"
-                    self.page.send("Input.dispatchKeyEvent", params)
-                time.sleep(1.0)
-                try:
-                    if self.page.js("!(document.querySelector('textarea')||{value:''}).value"):
-                        clicked = "enter-sent"
-                        break
-                except Exception:
-                    pass
+            time.sleep(0.1)
         time.sleep(0.3)
         return clicked
 
@@ -1349,7 +1326,8 @@ class MuseEngine:
 
             # COOL AI 2026-11-08：发出 25 秒后模型毫无回复、输入框里还留着附件 / 文字 = 这条消息没发出去。
             # 补点一次发送；60 秒仍没发出就报错，交给外层换号重试（以前要干等到总超时 10 分钟）。
-            if elapsed > 25.0 and cur_cnt == base_agent_cnt:
+            if (elapsed > 25.0 and cur_cnt == base_agent_cnt and not seen_stop
+                    and path.rstrip("/").endswith("/thread/new")):
                 unsent = self._composer_unsent()
                 if unsent and not resent:
                     resent = True

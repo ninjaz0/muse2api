@@ -136,8 +136,9 @@ async function loadCfg() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const u = tab && tab.url ? new URL(tab.url) : null;
-      if (u && /\/admin/.test(u.pathname)) {
-        $('base').value = u.origin;
+      const prefix = u?.pathname.match(/^\/muse(?=\/|$)/)?.[0] || '';
+      if (u && (prefix || /\/admin/.test(u.pathname))) {
+        $('base').value = u.origin + prefix;
         const k = new URLSearchParams(u.search).get('key');
         if (k) $('key').value = k;
       }

@@ -45,7 +45,7 @@ import zipfile
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
-                               Response, StreamingResponse)
+                               Response, StreamingResponse, RedirectResponse)
 from pydantic import model_validator, BaseModel, Field, SecretStr, field_validator
 
 from config import CFG
@@ -71,12 +71,31 @@ if not log.handlers:
 CFG.ensure_dirs()
 app = FastAPI(title="muse2api", version="1.6.12")
 
+BACKEND_HOST = "backend.nvmes.com"
+MUSE_PREFIX = "/muse"
+
+
+class MuseEntryPrefix:
+    """Route the shared HTTPS entry while preserving the legacy host and media URLs."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (scope["type"] == "http"
+                and scope["path"].startswith(MUSE_PREFIX + "/")
+                and (b"host", BACKEND_HOST.encode()) in scope["headers"]):
+            scope = {**scope, "root_path": MUSE_PREFIX}
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(MuseEntryPrefix)
+
 # Cookie 助手脚本从 muse.ai 页面发起导入请求，需要放行该来源；
 # 浏览器扩展从 chrome-extension:// 发起，也一并放行。
 #
-# 这里直接放行所有来源：本服务用 Bearer Key 鉴权、不依赖 Cookie，
-# 放行来源不会带来越权风险；反之如果把来源限死，浏览器端的智能体
-# （Open WebUI / LobeChat / 各种 Web 客户端）会被 CORS 拦住用不了。
+# API 客户端及 Cookie 导入助手保留 Bearer 认证跨域调用。
+# 管理会话不开放 credentialed CORS，写操作另验同源和 CSRF。
 _origins = [o.strip() for o in (CFG.cors_origins or "").split(",") if o.strip()]
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
@@ -190,6 +209,9 @@ IMAGE_TASK_LOCK = threading.Lock()
 QUEUE_POLICY = QueuePolicy(os.path.join(CFG.data_dir, "generation-queue.json"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+from admin_auth import install_admin_auth
+ADMIN_SESSIONS = install_admin_auth(app, CFG, BASE_DIR)
+
 
 def _bind_account_proxy(account: dict):
     """Pin the selected account's route for the whole operation, including retries."""
@@ -250,7 +272,7 @@ def _err_type(status: int) -> str:
 
 @app.exception_handler(HTTPException)
 async def _http_exc(request: Request, exc: HTTPException):
-    if request.url.path.startswith("/v1/"):
+    if request.url.path.removeprefix(request.scope.get("root_path", "")).startswith("/v1/"):
         return JSONResponse(
             status_code=exc.status_code,
             content={"error": {"message": str(exc.detail),
@@ -267,7 +289,7 @@ async def _validation_exc(request: Request, exc: RequestValidationError):
     # Never echo user-supplied proxy credentials in validation errors.
     errors = [{k: v for k, v in error.items() if k not in ("input", "ctx")}
               for error in exc.errors()]
-    if request.url.path.startswith("/v1/"):
+    if request.url.path.removeprefix(request.scope.get("root_path", "")).startswith("/v1/"):
         return JSONResponse(status_code=422, content={"error": {
             "message": "请求参数校验失败：" + str(errors)[:400],
             "type": "invalid_request_error", "param": None, "code": 422}})
@@ -321,7 +343,10 @@ def resolve_model(name: str | None, default: str = "muse-image") -> str:
 
 
 # ------------------------- 鉴权 -------------------------
-def auth(authorization: str | None = Header(default=None)):
+def auth(request: Request, authorization: str | None = Header(default=None)):
+    if ADMIN_SESSIONS.lookup(request):
+        ADMIN_SESSIONS.require(request)
+        return True
     if not CFG.api_key:
         return True
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -1930,8 +1955,8 @@ def _clear_media_thumbnail(name: str):
 
 # ------------------------- 管理：总览 -------------------------
 @app.get("/admin/status")
-def admin_status(_=Depends(auth)):
-    base = _public_base()
+def admin_status(request: Request, _=Depends(auth)):
+    base = _public_base(request)
     return {
         "accounts": store.list_accounts(),
         "stats": store.stats(),
@@ -2232,13 +2257,15 @@ async def query_any_quota(_=Depends(auth)):
 
 
 # ------------------------- 管理：接入信息 / API Key -------------------------
-def _public_base() -> str:
+def _public_base(request: Request | None = None) -> str:
+    if request is not None and request.scope.get("root_path") == MUSE_PREFIX:
+        return f"https://{BACKEND_HOST}{MUSE_PREFIX}"
     return (CFG.public_base or "").rstrip("/")
 
 
 @app.get("/admin/apikey")
-def get_apikey(_=Depends(auth)):
-    base = _public_base()
+def get_apikey(request: Request, _=Depends(auth)):
+    base = _public_base(request)
     base_url = f"{base}/v1" if base else ""
     return {"api_key": CFG.api_key, "base_url": base_url,
             "models_url": f"{base}/v1/models" if base else "",
@@ -2351,8 +2378,9 @@ def clear_tasks(payload: dict = Body(default={}), _=Depends(auth)):
 
 
 @app.get("/admin/media")
-def admin_media(_=Depends(auth)):
+def admin_media(request: Request, _=Depends(auth)):
     d = CFG.media_dir
+    base = _public_base(request)
     items = []
     if os.path.isdir(d):
         for name in os.listdir(d):
@@ -2366,7 +2394,11 @@ def admin_media(_=Depends(auth)):
                     "mtime": int(stat.st_mtime), "kind": "video" if is_video else "image"}
             if is_video:
                 from urllib.parse import quote
-                item["thumbnail_url"] = f"/v1/media/{quote(name, safe='')}/thumbnail?v={source_version(stat)}"
+                qname = quote(name, safe="")
+                item["thumbnail_url"] = (
+                    f"{base}/v1/media/{qname}/thumbnail?v={source_version(stat)}"
+                    if base else f"/v1/media/{qname}/thumbnail?v={source_version(stat)}"
+                )
             items.append(item)
     items.sort(key=lambda x: x["mtime"], reverse=True)
     return {"media": items, "count": len(items)}
@@ -2427,10 +2459,16 @@ def _admin_html() -> str:
 
 
 @app.get("/", response_class=HTMLResponse)
-def index():
-    return HTMLResponse(_admin_html(), headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"})
+def index(request: Request):
+    if ADMIN_SESSIONS.lookup(request):
+        return RedirectResponse('/muse/manage', status_code=303)
+    return HTMLResponse(
+        open(os.path.join(BASE_DIR, 'login.html'), encoding='utf-8').read(),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+    )
 
 
+@app.get("/manage", response_class=HTMLResponse)
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page():
     return HTMLResponse(_admin_html(), headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"})
@@ -2836,6 +2874,7 @@ async def admin_check_update(force: bool = False):
 @app.post("/admin/repo/pull")
 async def admin_upgrade_now(payload: dict = Body(default={}), _=Depends(auth)):
     """一键从 GitHub 官方仓库拉取最新更新并自动平滑重启服务。"""
+    raise HTTPException(409, "当前为定制管理后台，请通过服务器部署更新以保留账号登录和主站兼容设置")
     res = await asyncio.to_thread(_upgrade_from_github_sync)
     restart = payload.get("restart", True) if isinstance(payload, dict) else True
     if restart:
