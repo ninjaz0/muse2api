@@ -1,13 +1,13 @@
 {
-  "version": "1.6.12",
-  "updated_at": "2026-11-19",
-  "repo": "https://github.com/czg86389-hub/muse2api",
+  "version": "1.7.0",
+  "updated_at": "2026-12-01",
+  "repo": "https://github.com/ninjaz0/muse2api",
   "highlights": [
-    "修复 #62：muse.ai 从 2026-11-19 起聊天里只显示约 498px 的缩略图，生成的图片因此变小。现在图片任务会打开 muse.ai 的图片查看器取原图（实测 1344x1792），取不到时仍返回缩略图并在日志里提示。",
-    "只影响图片任务；视频、对话与参考素材上传不变。无需升级浏览器插件。"
+    "新增 Bearer 鉴权的 DELETE /v1/media/{name} 临时落盘清理接口，供下游转存 COS 后幂等删除磁盘文件与缩略图缓存。",
+    "精简管理后台为账号池、Cookie 导入、任务记录与接口配置，下线本地媒体库浏览接口。"
   ],
   "highlights_en": [
-    "Fix #62: since 2026-11-19 muse.ai shows only a ~498px thumbnail in the chat, so generated images came back small. Image tasks now open muse.ai's image viewer and return the full-size picture (measured 1344x1792); if it cannot be opened the thumbnail is still returned and a warning is logged.",
-    "Images only; video, chat and reference uploads are unchanged. No extension upgrade is needed."
+    "Add Bearer-authenticated DELETE /v1/media/{name} endpoint for downstream services to remove staged disk media and cached thumbnails idempotently after persistence.",
+    "Streamline the admin console around Account Pool, Cookie import, task records, and configuration, removing the local Media Library."
   ]
 }

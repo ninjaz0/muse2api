@@ -116,5 +116,15 @@ class ReleaseIntegrationTests(unittest.TestCase):
             with self.assertRaises(app.HTTPException)as cm:app._upgrade_from_github_sync()
         self.assertEqual(cm.exception.status_code,409);get.assert_not_called()
 
+    def test_default_repository_points_to_ninjaz0_muse2api(self):
+        self.assertEqual(app.REPO_SLUG,'ninjaz0/muse2api')
+        self.assertEqual(app.REPO_URL,'https://github.com/ninjaz0/muse2api')
+        ver=json.loads((ROOT/'version.json').read_text(encoding='utf-8'))
+        self.assertEqual(ver['repo'],'https://github.com/ninjaz0/muse2api')
+        for rel in ['admin.html','version.json','VERSION_REPORTING.md','tools/muse2api_cookie_importer.user.js']:
+            content=(ROOT/rel).read_text(encoding='utf-8')
+            self.assertIn('ninjaz0/muse2api',content,rel)
+            self.assertNotIn('czg86389-hub/muse2api',content,rel)
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

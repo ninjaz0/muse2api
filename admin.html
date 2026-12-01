@@ -220,7 +220,7 @@ input[type=text],input[type=number],.proxy-dialog input[type=password],textarea,
 
 <header><div class="hwrap"><div class="logo">Muse2API</div><div class="pills">
 <select id="langSel" class="langsel" data-no-i18n onchange="setLang(this.value)" aria-label="Language"><option value="zh">中文</option><option value="en">English</option></select>
-<a class="header-link" id="repoHomeLink" href="https://github.com/czg86389-hub/muse2api" target="_blank" rel="noopener" aria-label="GitHub 仓库"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 19c-4.3 1.3-4.3-2.2-6-2.7m12 5v-3.8c0-1.1.1-1.5-.5-2.1 3.3-.4 6.8-1.6 6.8-7.4A5.8 5.8 0 0 0 19.7 4c.2-.9.2-2.3-.1-3 0 0-1.2-.4-3.9 1.5a13.5 13.5 0 0 0-7 0C6 .6 4.8 1 4.8 1c-.3.7-.3 2.1-.1 3a5.8 5.8 0 0 0-1.6 4c0 5.8 3.5 7 6.8 7.4-.6.6-.6 1.2-.5 2.1V22"/></svg></a>
+<a class="header-link" id="repoHomeLink" href="https://github.com/ninjaz0/muse2api" target="_blank" rel="noopener" aria-label="GitHub 仓库"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 19c-4.3 1.3-4.3-2.2-6-2.7m12 5v-3.8c0-1.1.1-1.5-.5-2.1 3.3-.4 6.8-1.6 6.8-7.4A5.8 5.8 0 0 0 19.7 4c.2-.9.2-2.3-.1-3 0 0-1.2-.4-3.9 1.5a13.5 13.5 0 0 0-7 0C6 .6 4.8 1 4.8 1c-.3.7-.3 2.1-.1 3a5.8 5.8 0 0 0-1.6 4c0 5.8 3.5 7 6.8 7.4-.6.6-.6 1.2-.5 2.1V22"/></svg></a>
 <button class="logout" onclick="logout()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg><span>退出</span></button>
 </div></div></header>
 
@@ -247,7 +247,7 @@ input[type=text],input[type=number],.proxy-dialog input[type=password],textarea,
     <h3>
       <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
       仓库版本检测与更新
-      <a href="https://github.com/czg86389-hub/muse2api" target="_blank" id="repoPanelLink" class="tag" style="color:var(--accent)">czg86389-hub/muse2api </a>
+      <a href="https://github.com/ninjaz0/muse2api" target="_blank" id="repoPanelLink" class="tag" style="color:var(--accent)">ninjaz0/muse2api </a>
       <span id="repoBadge" class="badge info" style="margin-left:auto">检测中…</span>
     </h3>
     <div class="hint" id="repoStatusDesc" data-i18n="repo-status-desc">正在实时对比本地版本与 GitHub 官方仓库最新版本…（在线升级自动保留 <code>.env</code> 密钥与 <code>data/</code> 账号池及媒体数据）</div>
@@ -255,7 +255,7 @@ input[type=text],input[type=number],.proxy-dialog input[type=password],textarea,
     <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <button disabled id="btnRepoPull" title="通过服务器部署更新，保留账号登录和主站兼容设置">由服务器部署更新</button>
       <button class="ghost" onclick="loadRepoStatus(true)">立即重新检测更新</button>
-      <a id="repoCommitsLink" href="https://github.com/czg86389-hub/muse2api/commits/main" target="_blank" class="btnlike ghostlike" style="padding:7px 13px;font-size:12.5px">查看 GitHub 完整提交记录 </a>
+      <a id="repoCommitsLink" href="https://github.com/ninjaz0/muse2api/commits/main" target="_blank" class="btnlike ghostlike" style="padding:7px 13px;font-size:12.5px">查看 GitHub 完整提交记录 </a>
     </div>
   </div>
 
@@ -717,7 +717,7 @@ t = requests.post(<span class="s">"BASE/v1/videos"</span>, json={<span class="s"
 </main>
 
 <footer style="max-width:1280px;margin:18px auto 32px;padding:12px 24px;text-align:center;color:var(--muted);font-size:12px;border-top:1px solid var(--line)">
-  <span>开源仓库：<a href="https://github.com/czg86389-hub/muse2api" target="_blank" style="color:var(--acc);text-decoration:none">GitHub · muse2api</a></span>
+  <span>开源仓库：<a href="https://github.com/ninjaz0/muse2api" target="_blank" style="color:var(--acc);text-decoration:none">GitHub · muse2api</a></span>
 </footer>
 
 <div id="toasts"></div>
@@ -839,7 +839,7 @@ const I18N_EN = {
   "账号或任务正在使用中，请稍后重试 (HTTP 409)": "The account or task is busy; retry later (HTTP 409)",
   "muse2api · 账号池控制台": "muse2api · Account Pool Console",
   "Muse 网页额度 · 反代 API": "Muse web quota · Reverse-proxy API",
-  "打开 GitHub 开源仓库 (https://github.com/czg86389-hub/muse2api)": "Open the GitHub repository (https://github.com/czg86389-hub/muse2api)",
+  "打开 GitHub 开源仓库 (https://github.com/ninjaz0/muse2api)": "Open the GitHub repository (https://github.com/ninjaz0/muse2api)",
   "GitHub 仓库": "GitHub repo",
   "社区认可与友情链接：LINUX DO 社区 (https://linux.do/)": "Community & friendly link: LINUX DO community (https://linux.do/)",
   "查看官方仓库最新版本状态与更新通知": "View the latest version status and update notices from the official repository",
@@ -1128,7 +1128,7 @@ const I18N_EN = {
   "检测到新版本更新！": "A new version is available!",
   " 当前已是官方仓库最新版本": " You are on the latest version of the official repository",
   "待鉴权": "Awaiting auth",
-  "确定立即从 GitHub 官方仓库 (czg86389-hub/muse2api) 拉取最新代码并自动重启服务吗？\n\n（注：本地 .env 密钥、账号池 Cookie 和已生成的媒体文件均会自动保留，不受任何影响）": "Pull the latest code from the official GitHub repository (czg86389-hub/muse2api) and restart the service now?\n\n(Note: your local .env keys, account pool cookies and generated media files are preserved automatically and will not be affected)",
+  "确定立即从 GitHub 官方仓库 (ninjaz0/muse2api) 拉取最新代码并自动重启服务吗？\n\n（注：本地 .env 密钥、账号池 Cookie 和已生成的媒体文件均会自动保留，不受任何影响）": "Pull the latest code from the official GitHub repository (ninjaz0/muse2api) and restart the service now?\n\n(Note: your local .env keys, account pool cookies and generated media files are preserved automatically and will not be affected)",
   "正在在线更新…": "Updating…",
   "更新完成": "Update complete",
   "正常": "OK",
