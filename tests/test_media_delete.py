@@ -1,10 +1,9 @@
-"""Test admin media deletion endpoints without live network or browser."""
+"""Test Bearer-authenticated /v1/media/{name} deletion and Media Library removal."""
 import asyncio
 import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 
@@ -22,18 +21,18 @@ class Response:
 
 
 class Client:
-    def __init__(self, app, headers):
-        self.app, self.headers = app, headers
+    def __init__(self, app, headers=None, host="test"):
+        self.app, self.headers, self.host = app, (headers or {}), host
 
     async def request(self, method, path, body=b"", headers=None):
-        hdr = {**self.headers, **(headers or {})}
+        hdr = {"host": self.host, **self.headers, **(headers or {})}
         hdr["content-length"] = str(len(body))
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
             "method": method, "scheme": "http", "path": path,
             "raw_path": path.encode(), "query_string": b"", "root_path": "",
             "headers": [(k.lower().encode(), v.encode()) for k, v in hdr.items()],
-            "server": ("test", 80), "client": ("test", 1)
+            "server": (self.host, 80), "client": ("127.0.0.1", 1)
         }
         messages = []
         sent = False
@@ -57,7 +56,7 @@ class Client:
 
     async def post(self, path, json_data=None, **kwargs):
         body = json.dumps(json_data).encode() if json_data is not None else b""
-        headers = {"content-type": "application/json"}
+        headers = {"content-type": "application/json", **(kwargs.pop("headers", None) or {})}
         return await self.request("POST", path, body=body, headers=headers, **kwargs)
 
     async def delete(self, path, **kwargs):
@@ -75,50 +74,82 @@ async def main():
         os.environ["MUSE2API_HOME"] = tmp
         os.environ["MUSE2API_KEY"] = "test-secret"
         media_dir = os.path.join(tmp, "data", "media")
+        thumb_dir = os.path.join(tmp, "data", "thumbnails")
         os.makedirs(media_dir, exist_ok=True)
+        os.makedirs(thumb_dir, exist_ok=True)
 
         spec = importlib.util.spec_from_file_location("app_candidate", SOURCE)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        import thumbnails
 
-        # Create sample files
         f1 = os.path.join(media_dir, "sample1.webp")
         f2 = os.path.join(media_dir, "sample2.mp4")
-        with open(f1, "w") as f:
-            f.write("content1")
-        with open(f2, "w") as f:
-            f.write("content2")
+        with open(f1, "wb") as f:
+            f.write(b"image-bytes")
+        with open(f2, "wb") as f:
+            f.write(b"video-bytes")
+        thumb_path = Path(thumb_dir) / f"{thumbnails._prefix('sample2.mp4')}-v1.jpg"
+        thumb_path.write_bytes(b"\xff\xd8cached-thumb")
 
+        # 1. Unauthenticated or wrong Bearer key cannot delete staged media
+        async with Client(module.app) as anon:
+            res = await anon.delete("/v1/media/sample2.mp4")
+            assert res.status_code == 401, f"Expected 401 without auth, got {res.status_code}"
+            assert os.path.exists(f2)
+            get_res = await anon.get("/v1/media/sample2.mp4")
+            assert get_res.status_code == 200 and get_res.body == b"video-bytes"
+
+        async with Client(module.app, {"Authorization": "Bearer wrong-secret"}) as bad:
+            res = await bad.delete("/v1/media/sample2.mp4")
+            assert res.status_code == 401, f"Expected 401 with bad key, got {res.status_code}"
+            assert os.path.exists(f2)
+
+        # 2. Authenticated DELETE /v1/media/{name} removes video + thumbnail and is idempotent
         async with Client(module.app, {"Authorization": "Bearer test-secret"}) as client:
-            # 1. List media
-            res = await client.get("/admin/media")
-            assert res.status_code == 200, f"GET /admin/media failed: {res.status_code}"
-            data = res.json()
-            names = [m["name"] for m in data.get("media", [])]
-            assert "sample1.webp" in names and "sample2.mp4" in names
+            res = await client.delete("/v1/media/sample2.mp4")
+            assert res.status_code == 200, f"DELETE /v1/media/sample2.mp4 failed: {res.status_code} {res.body}"
+            assert res.json() == {"status": "ok", "deleted": True, "name": "sample2.mp4"}
+            assert not os.path.exists(f2)
+            assert not os.path.exists(thumb_path)
 
-            # 2. Delete single file via POST /admin/media/delete
-            res = await client.post("/admin/media/delete", json_data={"names": ["sample1.webp"]})
+            # Repeat delete is idempotent 200 deleted=False
+            res2 = await client.delete("/v1/media/sample2.mp4")
+            assert res2.status_code == 200
+            assert res2.json() == {"status": "ok", "deleted": False, "name": "sample2.mp4"}
+
+            # 3. Symlink and traversal names are rejected without deleting target
+            outside = os.path.join(tmp, "outside.txt")
+            Path(outside).write_text("keep")
+            link = os.path.join(media_dir, "linked.mp4")
+            os.symlink(outside, link)
+            assert (await client.delete("/v1/media/linked.mp4")).status_code == 400
+            assert os.path.exists(outside)
+            assert (await client.delete("/v1/media/..%5Capp.py")).status_code in (400, 404)
+
+            # 4. Media library endpoints are removed
+            assert (await client.get("/v1/media/sample1.webp/thumbnail")).status_code == 404
+
+        # 5. Works under /muse entry prefix on backend.nvmes.com for image media too
+        async with Client(module.app, {"Authorization": "Bearer test-secret"}, host="backend.nvmes.com") as prefixed:
+            res = await prefixed.delete("/muse/v1/media/sample1.webp")
             assert res.status_code == 200
-            assert res.json().get("removed") == 1
+            assert res.json() == {"status": "ok", "deleted": True, "name": "sample1.webp"}
             assert not os.path.exists(f1)
 
-            # 3. Path traversal attack blocked
-            res = await client.post("/admin/media/delete", json_data={"names": ["../app.py", "..\\app.py"]})
-            assert res.status_code == 200
-            assert res.json().get("removed") == 0
+        # 6. Admin UI removes Media Library tab/dialog/stats while preserving Tasks tab
+        html = (ROOT / "admin.html").read_text(encoding="utf-8")
+        assert 'data-t="media"' not in html
+        assert 'id="tab-media"' not in html
+        assert 'id="mediaGrid"' not in html
+        assert 'id="mediaDialog"' not in html
+        assert 'id="sMedia"' not in html
+        assert "/admin/media" not in html
+        assert 'data-t="tasks"' in html
+        assert 'id="tab-tasks"' in html
+        assert ">查看结果<" not in html
 
-            # 4. Delete via DELETE /admin/media/{name}
-            res = await client.delete("/admin/media/sample2.mp4")
-            assert res.status_code == 200
-            assert res.json().get("status") == "ok"
-            assert not os.path.exists(f2)
-
-            # 5. Non-existent returns 404
-            res = await client.delete("/admin/media/nonexistent.webp")
-            assert res.status_code == 404
-
-    print("PASS: all media deletion tests passed!")
+    print("PASS: /v1/media DELETE auth, idempotency, safety, and media library removal verified!")
 
 
 if __name__ == "__main__":

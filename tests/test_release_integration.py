@@ -49,9 +49,10 @@ class ReleaseIntegrationTests(unittest.TestCase):
 
     def test_new_modules_are_in_docker_and_maintainer_copy_lists(self):
         docker=(ROOT/'Dockerfile').read_text()
-        for name in ['generation_timing.py','thumbnails.py']:
-            self.assertIn(name,docker);self.assertIn(name,app.TRACKED_REPO_PATHS)
-        for name in ['GENERATION_QUEUE.md','VERSION_REPORTING.md']:
+        for name in ['admin_auth.py','generation_timing.py','thumbnails.py']:
+            self.assertTrue(name in docker or 'COPY *.html *.py' in docker)
+            self.assertIn(name,app.TRACKED_REPO_PATHS)
+        for name in ['GENERATION_QUEUE.md','VERSION_REPORTING.md','login.html']:
             self.assertIn(name,app.TRACKED_REPO_PATHS)
 
     def test_queue_put_preflight_is_allowed(self):

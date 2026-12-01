@@ -5,7 +5,7 @@ OpenAI 兼容:
   POST /v1/images/generations
   POST /v1/videos  +  GET /v1/videos/{task_id}
   GET  /v1/models
-  GET  /v1/media/{name}
+  GET  /v1/media/{name}  |  DELETE /v1/media/{name}
 
 管理（前端账号池管理页面在 GET /）:
   GET    /admin/status
@@ -17,7 +17,6 @@ OpenAI 兼容:
   POST   /admin/accounts/{id}/relogin
   GET    /admin/tasks               （任务记录）
   DELETE /admin/tasks/{id}  |  POST /admin/tasks/clear
-  GET    /admin/media  |  POST /admin/media/delete  |  DELETE /admin/media/{name}
   GET    /admin/extension           （浏览器扩展 zip，用来取 cookie）
   GET    /admin/cookie-helper       （命令行取 cookie 脚本，进阶）
 """
@@ -57,8 +56,7 @@ from engine import MuseProxyError, MuseSessionUnavailable
 from store import Store, account_expiry, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
-from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
-                        source_version, video_thumbnail)
+from thumbnails import clear_thumbnail
 
 import sys
 log = logging.getLogger("muse2api")
@@ -1915,12 +1913,34 @@ async def responses_api(req: ResponsesRequest, _=Depends(auth)):
 
 @app.get("/v1/media/{name}")
 def get_media(name: str):
-    if "/" in name or "\\" in name or ".." in name:
+    if not name or "/" in name or "\\" in name or ".." in name:
         raise HTTPException(400, "非法文件名")
     p = os.path.join(CFG.media_dir, name)
+    if os.path.islink(p):
+        raise HTTPException(400, "非法文件名")
     if not os.path.isfile(p):
         raise HTTPException(404, "文件不存在")
     return FileResponse(p)
+
+
+@app.delete("/v1/media/{name}")
+def delete_staged_media(name: str, _=Depends(auth)):
+    if not name or "/" in name or "\\" in name or ".." in name:
+        raise HTTPException(400, "非法文件名")
+    p = os.path.join(CFG.media_dir, name)
+    if os.path.islink(p):
+        raise HTTPException(400, "非法文件名")
+    existed = False
+    if os.path.isfile(p):
+        try:
+            os.remove(p)
+            existed = True
+        except FileNotFoundError:
+            existed = False
+        except OSError as e:
+            raise HTTPException(500, f"删除失败: {e}") from e
+    _clear_media_thumbnail(name)
+    return {"status": "ok", "deleted": existed, "name": name}
 
 
 @app.get("/admin/generation-queue")
@@ -1931,19 +1951,6 @@ def get_generation_queue(_=Depends(auth)):
 def save_generation_queue(req: QueueSettings, _=Depends(auth)):
     QUEUE_POLICY.save(req)
     return QUEUE_POLICY.settings()
-
-@app.get("/v1/media/{name}/thumbnail")
-def get_media_thumbnail(name: str):
-    try:
-        path = video_thumbnail(CFG.media_dir, os.path.join(CFG.data_dir, "thumbnails"), name)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc))
-    except FileNotFoundError:
-        raise HTTPException(404, "文件不存在")
-    except ThumbnailUnavailable:
-        raise HTTPException(503, "视频缩略图暂不可用")
-    return FileResponse(path, media_type="image/jpeg",
-                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 def _clear_media_thumbnail(name: str):
@@ -1962,8 +1969,6 @@ def admin_status(request: Request, _=Depends(auth)):
         "stats": store.stats(),
         "generation_queue": QUEUE_POLICY.settings(),
         "tasks": store.list_tasks(20),
-        "media_count": len(os.listdir(CFG.media_dir))
-        if os.path.isdir(CFG.media_dir) else 0,
         "browser_running": bool(engine.proc and engine.proc.poll() is None),
         "essential_cookies": list(ESSENTIAL_COOKIES),
         "base_url": f"{base}/v1" if base else "",
@@ -2359,7 +2364,7 @@ def extension_files():
     return {"files": sorted(files)}
 
 
-# ------------------------- 管理：任务 / 媒体 -------------------------
+# ------------------------- 管理：任务 -------------------------
 @app.get("/admin/tasks")
 def admin_tasks(limit: int = 50, _=Depends(auth)):
     return {"tasks": store.list_tasks(limit)}
@@ -2375,73 +2380,6 @@ def del_task(tid: str, _=Depends(auth)):
 @app.post("/admin/tasks/clear")
 def clear_tasks(payload: dict = Body(default={}), _=Depends(auth)):
     return {"removed": store.clear_tasks(int(payload.get("keep") or 0))}
-
-
-@app.get("/admin/media")
-def admin_media(request: Request, _=Depends(auth)):
-    d = CFG.media_dir
-    base = _public_base(request)
-    items = []
-    if os.path.isdir(d):
-        for name in os.listdir(d):
-            p = os.path.join(d, name)
-            if not os.path.isfile(p):
-                continue
-            ext = os.path.splitext(name)[1].lower()
-            stat = os.stat(p)
-            is_video = ext in VIDEO_FORMATS
-            item = {"name": name, "url": media_url(name), "bytes": stat.st_size,
-                    "mtime": int(stat.st_mtime), "kind": "video" if is_video else "image"}
-            if is_video:
-                from urllib.parse import quote
-                qname = quote(name, safe="")
-                item["thumbnail_url"] = (
-                    f"{base}/v1/media/{qname}/thumbnail?v={source_version(stat)}"
-                    if base else f"/v1/media/{qname}/thumbnail?v={source_version(stat)}"
-                )
-            items.append(item)
-    items.sort(key=lambda x: x["mtime"], reverse=True)
-    return {"media": items, "count": len(items)}
-
-
-@app.post("/admin/media/delete")
-def delete_media(payload: dict = Body(default={}), _=Depends(auth)):
-    names = payload.get("names", [])
-    if isinstance(names, str):
-        names = [names]
-    if not isinstance(names, list):
-        raise HTTPException(400, "names 必须是文件名数组")
-    d = CFG.media_dir
-    removed = 0
-    errors = []
-    for name in names:
-        if not isinstance(name, str) or "/" in name or "\\" in name or ".." in name:
-            errors.append(f"非法文件名: {name}")
-            continue
-        p = os.path.join(d, name)
-        if os.path.isfile(p):
-            try:
-                os.remove(p)
-                _clear_media_thumbnail(name)
-                removed += 1
-            except OSError as e:
-                errors.append(f"{name}: {str(e)}")
-    return {"removed": removed, "errors": errors}
-
-
-@app.delete("/admin/media/{name}")
-def delete_single_media(name: str, _=Depends(auth)):
-    if "/" in name or "\\" in name or ".." in name:
-        raise HTTPException(400, "非法文件名")
-    p = os.path.join(CFG.media_dir, name)
-    if not os.path.isfile(p):
-        raise HTTPException(404, "文件不存在")
-    try:
-        os.remove(p)
-        _clear_media_thumbnail(name)
-        return {"status": "ok", "deleted": name}
-    except OSError as e:
-        raise HTTPException(500, f"删除失败: {e}")
 
 
 # ------------------------- 前端页面 -------------------------
@@ -2668,9 +2606,9 @@ REPO_REF = os.environ.get("MUSE2API_REPO_REF", "main")
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 MANAGED_DEPLOYMENT = os.environ.get("MUSE2API_MANAGED_DEPLOYMENT", "0") == "1"
 TRACKED_REPO_PATHS = [
-    "app.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
+    "app.py", "admin_auth.py", "engine.py", "store.py", "cdp.py", "config.py", "proxy.py",
     "generation_timing.py", "thumbnails.py", "GENERATION_QUEUE.md", "VERSION_REPORTING.md",
-    "admin.html", "README.md", "version.json", "requirements.txt",
+    "admin.html", "login.html", "README.md", "version.json", "requirements.txt",
     "Dockerfile", "docker-compose.yml", ".env.example", ".gitignore",
     "LICENSE", "extension", "deploy", "tools",
 ]

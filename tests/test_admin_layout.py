@@ -31,13 +31,12 @@ class Handler(BaseHTTPRequestHandler):
   elif path in ['/admin/update/check','/admin/repo/status']:
    known=server_state['mode']=='update'
    data={'repo_url':'https://github.com/czg86389-hub/muse2api','repo_ref':'main','local_version':'1.6.10','remote_version':VERSION if known else '', 'local_sha':'aaaaaaa','remote_sha':'bbbbbbb' if known else '', 'up_to_date':False if known else None,'has_update':known,'check_error':'' if known else 'fixture remote unavailable','managed_deployment':False,'highlights':['fixture update'],'highlights_en':['fixture update'],'recent_commits':[]};kind='application/json'
-  elif path=='/admin/media':
-   data={'count':2,'media':[{'name':name,'kind':'video','url':'/v1/media/'+name,'thumbnail_url':'/v1/media/'+name+'/thumbnail','bytes':4000,'mtime':now}for name in ['clip-one.mp4','clip-two.mp4']]};kind='application/json'
   elif path=='/admin/tasks':
-   data={'tasks':[{'id':'fixture-task','kind':'video','prompt':'fixture task','status':'failed','error':'fixture failure','created_at':now-7,'account':'fixture00000','queue_elapsed':2.0,'elapsed':5.0,'total_elapsed':7.0,'attempt':1}]};kind='application/json'
-  elif path.endswith('/thumbnail'):data=thumbnail_bytes;kind='image/jpeg'
-  elif path.endswith('.mp4'):data=video_bytes;kind='video/mp4'
-  else:data={'browser_running':True,'media_count':2,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600}};kind='application/json'
+   data={'tasks':[
+    {'id':'fixture-task','kind':'video','prompt':'fixture task','status':'failed','error':'fixture failure','created_at':now-7,'account':'fixture00000','queue_elapsed':2.0,'elapsed':5.0,'total_elapsed':7.0,'attempt':1},
+    {'id':'fixture-done','kind':'video','prompt':'done video','status':'completed','result':{'url':'/v1/media/deleted.mp4','bytes':4096},'created_at':now-20,'account':'fixture00001','queue_elapsed':1.0,'elapsed':9.0,'total_elapsed':10.0,'attempt':1}
+   ]};kind='application/json'
+  else:data={'browser_running':True,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600}};kind='application/json'
   body=data if isinstance(data,bytes) else json.dumps(data).encode()
   self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_POST(self):
@@ -48,12 +47,6 @@ class Handler(BaseHTTPRequestHandler):
 server=ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
 with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
 with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
- ffmpeg=shutil.which('ffmpeg')
- assert ffmpeg, 'Install FFmpeg for media UI integration checks'
- clip=Path(home)/'fixture.mp4';thumb=Path(home)/'fixture.jpg'
- subprocess.run([ffmpeg,'-nostdin','-v','error','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-t','1','-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-y',str(clip)],check=True)
- subprocess.run([ffmpeg,'-nostdin','-v','error','-i',str(clip),'-frames:v','1','-threads','1','-y',str(thumb)],check=True)
- video_bytes=clip.read_bytes();thumbnail_bytes=thumb.read_bytes()
  log=open(Path(home)/'chrome.log','wb')
  proc=subprocess.Popen([shutil.which('chromium') or shutil.which('google-chrome'),'--headless=new','--no-sandbox','--disable-dev-shm-usage','--remote-allow-origins=*',
  '--remote-debugging-port='+str(port),'--user-data-dir='+str(Path(home)/'browser'),'about:blank'],stdout=log,stderr=log,start_new_session=True)
@@ -91,26 +84,14 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    wait("window.__confirms.length===1")
    if lang=='en':check('Update and restart' in page.js("window.__confirms[0]"),'en: manual confirmation is not localized')
    check(not any(x['path']=='/admin/update/upgrade' for x in events),lang+': cancelled confirmation still upgraded')
-   page.js("goTab('media')")
-   wait("document.querySelectorAll('#mediaGrid .tile').length===2")
-   check(page.js("document.querySelectorAll('#mediaGrid video').length===0"),lang+': video elements preload in media list')
-   check(not any(x['path'].endswith('.mp4') for x in network),lang+': listing downloaded original video')
-   page.js("document.querySelector('#mediaGrid [data-play-video]').scrollIntoView({block:'center'})")
-   rect=page.js("(()=>{const r=document.querySelector('#mediaGrid [data-play-video]').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()")
-   page.send('Input.dispatchMouseEvent',{'type':'mousePressed','button':'left','clickCount':1,**rect})
-   page.send('Input.dispatchMouseEvent',{'type':'mouseReleased','button':'left','clickCount':1,**rect})
-   wait("document.querySelectorAll('#mediaPlayer video').length===1")
-   page.send('Runtime.evaluate',{'expression':"document.querySelector('#mediaPlayer video').play().catch(()=>{})",'userGesture':True,'awaitPromise':True})
-   end=time.monotonic()+4
-   while not any(x['path']=='/v1/media/clip-one.mp4' for x in network)and time.monotonic()<end:time.sleep(.1)
-   check(any(x['path']=='/v1/media/clip-one.mp4' for x in network),lang+': selected video was not requested')
-   check(not any(x['path']=='/v1/media/clip-two.mp4' for x in network),lang+': unselected video was requested')
-   page.js("closeMediaPreview()")
-   check(page.js("document.querySelectorAll('#mediaPlayer video').length===0"),lang+': preview player not released')
+   check(page.js("document.querySelector('nav.tabs button[data-t=\"media\"]')===null"),lang+': media library tab still visible')
+   check(page.js("document.getElementById('tab-media')===null"),lang+': media library section still in DOM')
    page.js("goTab('tasks')")
    wait("document.querySelector('#taskBody').textContent.includes('fixture-task')")
    text=page.js("document.querySelector('#tab-tasks tbody').innerText")
-   check('Fixture-0' in text,lang+': task account is not visible')
+   check('Fixture-0' in text and 'Fixture-1' in text,lang+': task account is not visible')
+   check('4.0 KB' in text,lang+': completed task size not visible')
+   check(page.js("document.querySelectorAll('#tab-tasks a[href*=\"/v1/media/\"]').length===0"),lang+': task table still renders dead media links')
    for word in (['Queue','Generate','Total']if lang=='en'else['排队','生成','总计']):check(word in text,lang+': task duration missing '+word)
    server_state['mode']='unknown'
    page.js("loadRepoStatus(true)",await_promise=True)
