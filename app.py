@@ -53,7 +53,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
 from engine import MuseProxyError, MuseSessionUnavailable
-from store import Store, account_expiry, min_expiry
+from store import Store, account_expiry, dispatchable, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import clear_thumbnail
@@ -171,6 +171,8 @@ class AccountPoolManager:
                     acc = self.store.get_account(account_id)
                     if not acc or not acc.get("enabled", True):
                         raise MuseAuthError(f"指定账号 {account_id} 不存在或已禁用")
+                    if not dispatchable(acc):
+                        raise MuseAuthError("指定账号会话不可用，请重新登录或检测账号")
                     if account_id not in self.busy_accounts:
                         self.busy_accounts.add(account_id)
                         return acc
@@ -187,9 +189,8 @@ class AccountPoolManager:
                         self.busy_accounts.add(acc["id"])
                         return acc
 
-                live = [a for a in self.store.accounts if a.get("enabled", True) and a.get("cookies")]
-                if not live:
-                    raise MuseAuthError("没有可用账号，请先在管理页面导入 cookie")
+                if not any(map(dispatchable, self.store.accounts)):
+                    raise MuseAuthError("没有可用账号，请检查账号登录状态")
 
                 self.cond.wait(timeout=0.5 if remaining is None else min(remaining, 0.5))
 
@@ -1166,7 +1167,9 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
                     on_acquired=None, on_account=None, on_queue=None, on_error=None) -> tuple[dict, str | None]:
-    if not any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
+    if not any(map(dispatchable, store.accounts)):
+        if any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
+            raise MuseAuthError("生成账号会话认证失败，请重新登录或检测账号")
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
     t0 = time.monotonic()
@@ -1292,9 +1295,9 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
-    accs = [a for a in store.list_accounts() if a.get("enabled", True)]
-    return {"status": "ready" if accs else "no_account",
-            "accounts": len(accs),
+    capacity = sum(map(dispatchable, store.accounts))
+    return {"status": "ready" if capacity else "no_account",
+            "accounts": capacity,
             "browser_running": bool(engine.proc and engine.proc.poll() is None)}
 
 
@@ -1338,6 +1341,13 @@ def _prepare_reference_images(images: list[str]) -> list[str]:
                 400, f"参考素材总大小超过 {MAX_REFERENCE_TOTAL_BYTES // (1024 * 1024)} MiB 限制")
         prepared.append(f"data:{mime};base64,{b64}")
     return prepared
+
+
+def _fail_generation_task(tid: str, timing: TaskTiming, exc: Exception):
+    fields = timing.finish()
+    if isinstance(exc, MuseAuthError):
+        fields["error_code"] = "account_auth_failed"
+    store.update_task(tid, status="failed", error=str(exc), **fields)
 
 
 def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
@@ -1390,8 +1400,7 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
                               result={**{k: res[k] for k in ("filename", "size", "kind")},
                                       "url": media_url(res["filename"])})
         except Exception as exc:  # noqa: BLE001
-            store.update_task(tid, status="failed", error=str(exc),
-                              **timing.finish())
+            _fail_generation_task(tid, timing, exc)
 
     threading.Thread(target=worker, daemon=True).start()
     return JSONResponse(status_code=202, content={
@@ -1572,8 +1581,7 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
                                       "filename": res["filename"],
                                       "bytes": res["size"], "kind": res["kind"]})
         except Exception as exc:  # noqa: BLE001
-            store.update_task(task["id"], status="failed",
-                              **timing.finish(), error=str(exc))
+            _fail_generation_task(task["id"], timing, exc)
 
     threading.Thread(target=worker, daemon=True).start()
     return {"id": task["id"], "task_id": task["id"], "object": "video.task", "status": "queued",
