@@ -96,6 +96,12 @@ def _write(path: str, obj):
             os.unlink(tmp)
 
 
+def dispatchable(account: dict) -> bool:
+    """New sessions may be tried. A confirmed rejection requires recovery first."""
+    return bool(account.get("enabled", True) and account.get("cookies")
+                and account.get("ok") is not False)
+
+
 class Store:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -160,7 +166,7 @@ class Store:
         """选择可用账号：优先复用当前已预热的健康账号（减少切号重连耗时），每满 15 次或遇错自动轮转。
         exclude_ids: 需要排除的账号 ID 集合（例如正在被其他并发线程占用的账号）。"""
         with _LOCK:
-            live = [a for a in self.accounts if a.get("enabled", True) and a.get("cookies")]
+            live = [a for a in self.accounts if dispatchable(a)]
             if not live:
                 return None
             blocked = set(exclude_ids or [])
@@ -177,7 +183,7 @@ class Store:
                     live = [a for a in live if a["id"] != exclude_id] or live
             if preferred_id and not rotate and not force_rotate:
                 for a in live:
-                    if a["id"] == preferred_id and a.get("ok") is not False:
+                    if a["id"] == preferred_id:
                         self._sticky_id = preferred_id
                         self._sticky_count = 1
                         if record_use:
@@ -185,10 +191,7 @@ class Store:
                             a["use_count"] = a.get("use_count", 0) + 1
                             _write(self.cfg.accounts_file, self.accounts)
                         return a
-            healthy = [a for a in live if a.get("ok") is not False]
-            candidates = healthy if healthy else live
-            candidates.sort(key=lambda a: (a.get("last_used") or 0.0, a.get("use_count") or 0))
-            acc = candidates[0]
+            acc = min(live, key=lambda a: (a.get("last_used") or 0.0, a.get("use_count") or 0))
             self._sticky_id = acc["id"]
             self._sticky_count = 1
             if record_use:
