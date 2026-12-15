@@ -26,6 +26,7 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   network.append({'method':'GET','path':path})
   if path in ['/','/admin']:data=html;kind='text/html; charset=utf-8'
+  elif path=='/auth/session':data={'username':'fixture','csrf_token':'synthetic-csrf'};kind='application/json'
   elif path=='/admin/accounts':data={'accounts':accounts,'stats':{'total':8,'healthy':8}};kind='application/json'
   elif path=='/admin/apikey':data={'api_key':'fixture-only'};kind='application/json'
   elif path in ['/admin/update/check','/admin/repo/status']:
@@ -62,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
   assert page
   page.send('Page.enable');page.send('Runtime.enable')
   page.send('Page.addScriptToEvaluateOnNewDocument',{'source':"localStorage.setItem('muse2api_lang',localStorage.getItem('muse2api_lang')||'zh');window.__confirms=[];window.confirm=(m)=>{window.__confirms.push(m);return false};window.__errors=[];window.addEventListener('error',e=>__errors.push(e.message));"})
-  page.send('Page.navigate',{'url':f'http://127.0.0.1:{server.server_port}/?key=fixture-only'})
+  page.send('Page.navigate',{'url':f'http://127.0.0.1:{server.server_port}/admin'})
   def wait(expr):
    end=time.monotonic()+15
    while time.monotonic()<end:
@@ -104,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    for width in ([1920] if args.probe_only else [2560,1920,1536,1440,1366,1280,768,390,320]):
     page.send('Emulation.setDeviceMetricsOverride',{'width':width,'height':1080,'deviceScaleFactor':1,'mobile':False})
     time.sleep(.15);m=page.js(measure);print(json.dumps({'lang':lang,**m}),flush=True)
-    assert m['mainWidth']>=width-24,'Page does not fill the viewport'
+    assert m['mainWidth']==min(1280,page.js('document.documentElement.clientWidth')),'Unexpected console width'
     assert m['bodyWidth']<=width+1,'Page overflows the viewport'
     if width>=1280:assert m['tableScroll']<=m['tableWidth']+1,'Desktop account controls need horizontal scrolling'
     assert m['noteDisplay']=='table-cell' and m['noteWhiteSpace']=='normal','Notes must retain table-cell layout and wrap'
@@ -126,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
     wait("$('proxyServer').value==='' && $('proxyPassword').value===''")
   if not args.probe_only:
    assert not page.js('window.__errors')
-   print('PASS: full-width layout, desktop controls, contained mobile scrolling, Chinese/English and test-without-saving')
+   print('PASS: responsive console, desktop controls, contained mobile scrolling, Chinese/English and test-without-saving')
    print('FEATURE_ERRORS',json.dumps(feature_errors),flush=True)
    assert not feature_errors,feature_errors
  finally:

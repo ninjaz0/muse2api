@@ -184,3 +184,22 @@ with tempfile.TemporaryDirectory() as home:
     assert Path(res["path"]).read_bytes() == result_bytes
     assert "blob:upload" in seen_baselines[1]
     print("PASS: uploaded reference is never delivered as the generated result")
+
+    # A poster reported as video/mp4 must not be saved, even via the download fallback.
+    poster = b"\x89PNG\r\n\x1a\n" + b"synthetic"
+    guard._wait_attachment = lambda *args, **kw: {"vSrc": "blob:clip", "hasVideo": True}
+    original_files = set(media.iterdir())
+    downloaded = Path(home, "mislabelled.mp4")
+    downloaded.write_bytes(poster)
+    guard._download_fallback = lambda *args, **kw: str(downloaded)
+    for content in (poster, None):
+        guard.extract_bytes = lambda src, expect: (content, "video/mp4", src)
+        try:
+            guard._generate_attached("fixture", "video", float("inf"), None, None, set())
+        except app.MuseMediaDeliveryError:
+            pass
+        else:
+            raise AssertionError("poster was accepted as a video")
+        assert set(media.iterdir()) == original_files
+    assert not downloaded.exists()
+    print("PASS: neither blob nor download can deliver a poster as video")

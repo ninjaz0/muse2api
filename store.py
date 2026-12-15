@@ -280,6 +280,15 @@ class Store:
                 "expiring": expiring, "expired": expired}
 
     # ---------- 任务 ----------
+    def queue_snapshot(self) -> tuple[int, list[dict]]:
+        """Only expose identifiers needed for the scheduler to match its own jobs."""
+        with _LOCK:
+            accounts = sum(map(dispatchable, self.accounts))
+            active = [{"id": t["id"], "kind": t["kind"]} for t in self.tasks.values()
+                      if t.get("kind") in ("image", "video")
+                      and t.get("status") in ("queued", "processing")]
+            return accounts, active
+
     def create_task(self, kind: str, prompt: str) -> dict:
         with _LOCK:
             tid = "task_" + uuid.uuid4().hex[:20]

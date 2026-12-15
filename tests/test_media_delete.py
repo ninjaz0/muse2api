@@ -13,8 +13,9 @@ SOURCE = ROOT / "app.py"
 
 
 class Response:
-    def __init__(self, status, body):
+    def __init__(self, status, body, headers):
         self.status_code, self.body = status, body
+        self.headers = headers
 
     def json(self):
         return json.loads(self.body) if self.body else {}
@@ -48,8 +49,9 @@ class Client:
             messages.append(message)
 
         await self.app(scope, receive, send)
-        status = next(m["status"] for m in messages if m["type"] == "http.response.start")
-        return Response(status, b"".join(m.get("body", b"") for m in messages))
+        start = next(m for m in messages if m["type"] == "http.response.start")
+        return Response(start["status"], b"".join(m.get("body", b"") for m in messages),
+                        dict(start["headers"]))
 
     async def get(self, path, **kwargs):
         return await self.request("GET", path, **kwargs)
@@ -67,6 +69,23 @@ class Client:
 
     async def __aexit__(self, *args):
         pass
+
+
+async def admin_headers(module, home):
+    """Sign in to an isolated fixture using the same console session as the admin UI."""
+    from admin_auth import password_record
+    path = Path(home) / "data" / "admin-auth.json"
+    assert path == module.ADMIN_SESSIONS.credentials
+    credentials = {"username": "fixture", "password": "local-test-only"}
+    with path.open("x") as f:
+        json.dump(password_record(**credentials), f)
+    client = Client(module.app)
+    denied = await client.get("/admin/status", headers={"authorization": "Bearer " + module.CFG.api_key})
+    assert denied.status_code == 401
+    login = await client.post("/auth/login", credentials)
+    assert login.status_code == 200
+    return {"cookie": login.headers[b"set-cookie"].decode().split(";", 1)[0],
+            "x-muse-csrf-token": login.json()["csrf_token"]}
 
 
 async def main():

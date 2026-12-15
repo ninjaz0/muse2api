@@ -5,6 +5,7 @@ OpenAI 兼容:
   POST /v1/images/generations
   POST /v1/videos  +  GET /v1/videos/{task_id}
   GET  /v1/models
+  GET  /v1/queue
   GET  /v1/media/{name}  |  DELETE /v1/media/{name}
 
 管理（前端账号池管理页面在 GET /）:
@@ -52,7 +53,8 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
                     MAX_REFERENCE_IMAGES, MAX_REFERENCE_TOTAL_BYTES,
                     REFERENCE_MIME_EXT, MuseAuthError, MuseEngine, MuseGenerationError,
                     MuseModelRefusalError, RefImageSafetyError, reference_kind)
-from engine import MuseProxyError, MuseSessionUnavailable
+from engine import (MuseMediaDeliveryError, MuseMediaFailureError, MuseMediaTimeoutError,
+                    MuseProxyError, MuseSessionUnavailable)
 from store import Store, account_expiry, dispatchable, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
 from proxy import normalize_server, request_proxy_context, split_proxy_url
@@ -67,7 +69,7 @@ if not log.handlers:
     log.addHandler(_h)
 
 CFG.ensure_dirs()
-app = FastAPI(title="muse2api", version="1.7.0")
+app = FastAPI(title="muse2api", version="1.7.1")
 
 BACKEND_HOST = "backend.nvmes.com"
 MUSE_PREFIX = "/muse"
@@ -119,8 +121,10 @@ class ConcurrencyLock:
         self._sem = threading.Semaphore(self.limit)
         self._count_lock = threading.Lock()
         self._active_count = 0
+        self._task_slots: set[str] = set()
 
-    def acquire(self, blocking: bool = True, timeout: float | None = -1) -> bool:
+    def acquire(self, blocking: bool = True, timeout: float | None = -1,
+                *, task_id: str | None = None) -> bool:
         if timeout is None:
             timeout = -1
         if timeout < 0:
@@ -130,13 +134,22 @@ class ConcurrencyLock:
         if ok:
             with self._count_lock:
                 self._active_count += 1
+                if task_id:
+                    self._task_slots.add(task_id)
         return ok
 
-    def release(self):
+    def release(self, *, task_id: str | None = None):
         with self._count_lock:
             if self._active_count > 0:
                 self._active_count -= 1
+            if task_id:
+                self._task_slots.discard(task_id)
         self._sem.release()
+
+    def unlisted_slots(self, tasks: list[dict]) -> int:
+        # A task can already hold a slot while it is still waiting for an account.
+        with self._count_lock:
+            return self._active_count - len(self._task_slots.intersection(t["id"] for t in tasks))
 
     def locked(self) -> bool:
         with self._count_lock:
@@ -1166,14 +1179,16 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                     account_id: str | None = None, on_progress=None,
                     reference_image: str | None = None,
                     reference_images: list[str] | None = None,
-                    on_acquired=None, on_account=None, on_queue=None, on_error=None) -> tuple[dict, str | None]:
+                    on_acquired=None, on_account=None, on_queue=None, on_error=None,
+                    task_id: str | None = None) -> tuple[dict, str | None]:
     if not any(map(dispatchable, store.accounts)):
         if any(a.get("enabled", True) and a.get("cookies") for a in store.accounts):
             raise MuseAuthError("生成账号会话认证失败，请重新登录或检测账号")
         raise MuseGenerationError("没有可用的生成账号，请检查账号池")
     queue_timeout = QUEUE_POLICY.settings()["queue_timeout"]
     t0 = time.monotonic()
-    acquired = GEN_LOCK.acquire(timeout=queue_timeout or None)
+    slot = {"task_id": task_id} if task_id else {}
+    acquired = GEN_LOCK.acquire(timeout=queue_timeout or None, **slot)
     queued = time.monotonic() - t0
     _generation_callback(on_queue, queued)
     if not acquired:
@@ -1185,7 +1200,7 @@ def _run_generation(prompt: str, kind: str, timeout: int,
                                       on_queue=on_queue, on_error=on_error,
                                       queued=queued, queue_timeout=queue_timeout)
     finally:
-        GEN_LOCK.release()
+        GEN_LOCK.release(**slot)
 
 
 def _run_generation_locked(prompt: str, kind: str, timeout: int,
@@ -1212,6 +1227,22 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             _generation_callback(on_queue, queued)
 
     cur_acc = lease(account_id=account_id, preferred_id=None, rotate=True)
+
+    def release_account():
+        nonlocal cur_acc
+        if not cur_acc:
+            return
+        aid = cur_acc["id"]
+        cur_acc = None
+        try:
+            engine.close_current_page()
+        except Exception as exc:
+            # Cleanup must not turn a delivered result into another submission.
+            log.warning("Generation context cleanup failed: %s", type(exc).__name__)
+        finally:
+            _clear_account_proxy()
+            ACCOUNT_POOL.release(aid)
+
     if deadline is None:
         deadline = time.monotonic() + max(1, timeout)
     last_exc = None
@@ -1219,22 +1250,20 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
         if on_acquired:
             on_acquired()
         for attempt in range(2):
-            # Preserve the original failure, including a refusal at the deadline boundary.
-            if isinstance(last_exc, MuseModelRefusalError) or time.monotonic() >= deadline:
+            # Preserve the original failure at the deadline boundary.
+            if time.monotonic() >= deadline:
                 if last_exc is not None:
                     raise last_exc
                 raise MuseGenerationError("生成时限已到（不含排队时间），已停止等待")
             if attempt > 0:
-                old_id = cur_acc["id"] if cur_acc else None
-                if old_id:
-                    ACCOUNT_POOL.release(old_id)
-                cur_acc = None
+                old_id = cur_acc["id"]
+                release_account()
                 try:
                     alt = lease(rotate=True, force_rotate=True)
                 except (MuseAuthError, MuseGenerationError):
                     raise last_exc
                 cur_acc = alt
-                if not alt or (old_id and alt["id"] == old_id):
+                if not alt or alt["id"] == old_id:
                     break
             _generation_callback(on_account, cur_acc["id"], attempt + 1)
             try:
@@ -1262,29 +1291,23 @@ def _run_generation_locked(prompt: str, kind: str, timeout: int,
             except MuseAuthError as exc:
                 last_exc = exc
                 store.mark(cur_acc["id"], False, str(exc))
-                engine.close_current_page()
             except MuseProxyError as exc:
                 last_exc = exc
                 store.touch_keepalive(cur_acc["id"], None, f"代理异常: {str(exc)[:160]}")
-                engine.close_current_page()
+            except (MuseModelRefusalError, MuseMediaDeliveryError) as exc:
+                # A submitted turn may already have incurred a charge. Never send it again.
+                store.mark(cur_acc["id"], True, f"任务异常: {str(exc)[:200]}")
+                _generation_callback(on_error, str(exc))
+                raise
             except MuseGenerationError as exc:
                 last_exc = exc
                 store.mark(cur_acc["id"], True, f"任务异常: {str(exc)[:200]}")
-                try:
-                    engine.reset_thread()
-                except Exception:
-                    pass
             except Exception as exc:
-                engine.close_current_page()
                 last_exc = MuseGenerationError(f"生成失败: {exc}")
-            if on_error:
-                on_error(str(last_exc))
+            _generation_callback(on_error, str(last_exc))
         raise last_exc
     finally:
-        if cur_acc:
-            ACCOUNT_POOL.release(cur_acc.get("id"))
-        engine.close_current_page()
-        _clear_account_proxy()
+        release_account()
 
 
 # ------------------------- 基础接口 -------------------------
@@ -1304,6 +1327,16 @@ def readyz():
 @app.get("/v1/models")
 def models(_=Depends(auth)):
     return {"object": "list", "data": MODELS}
+
+
+@app.get("/v1/queue")
+def generation_queue(_=Depends(auth)):
+    accounts, tasks = store.queue_snapshot()
+    # Async jobs are matched by id downstream. Chat, synchronous images and
+    # maintenance occupy slots too, but have no task id to match.
+    return {"capacity": min(GEN_LOCK.limit, accounts),
+            "maintenance": GEN_LOCK.unlisted_slots(tasks),
+            "tasks": tasks}
 
 
 # ------------------------- 生图 -------------------------
@@ -1347,6 +1380,12 @@ def _fail_generation_task(tid: str, timing: TaskTiming, exc: Exception):
     fields = timing.finish()
     if isinstance(exc, MuseAuthError):
         fields["error_code"] = "account_auth_failed"
+    elif isinstance(exc, MuseMediaFailureError):
+        fields["error_code"] = "media_generation_failed"
+    elif isinstance(exc, MuseMediaTimeoutError):
+        fields["error_code"] = "media_result_timeout"
+    elif isinstance(exc, MuseMediaDeliveryError):
+        fields["error_code"] = "media_delivery_failed"
     store.update_task(tid, status="failed", error=str(exc), **fields)
 
 
@@ -1388,7 +1427,7 @@ def _queue_image(req: ImageRequest, prompt: str, reference_images: list[str],
             store.update_task(tid, progress=5)
         try:
             res, acc_id = _run_generation(
-                prompt, "image", req.timeout or CFG.image_timeout,
+                prompt, "image", req.timeout or CFG.image_timeout, task_id=tid,
                 reference_images=reference_images,
                 on_progress=lambda p: store.update_task(tid, progress=p),
                 on_acquired=_on_acquired, on_account=timing.account,
@@ -1569,8 +1608,9 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
         try:
             def prog_cb(p):
                 store.update_task(task["id"], progress=p)
-            res, acc_id = _run_generation(prompt, "video", timeout, on_progress=prog_cb,
-                                          reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
+            res, acc_id = _run_generation(
+                prompt, "video", timeout, task_id=task["id"], on_progress=prog_cb,
+                reference_images=ref_images, on_acquired=_on_acquired, on_account=timing.account,
                 on_queue=timing.queued, on_error=timing.error)
             vurl = media_url(res["filename"])
             store.update_task(task["id"], status="completed", progress=100, account=acc_id,
@@ -1592,7 +1632,7 @@ async def create_video(req: VideoRequest, _=Depends(auth)):
 @app.get("/v1/videos/generations/{task_id}")
 def get_video(task_id: str, _=Depends(auth)):
     t = store.get_task(task_id)
-    if not t:
+    if not t or t.get("kind") != "video":
         raise HTTPException(404, "task 不存在")
     out = dict(t)
     status = out.get("status")

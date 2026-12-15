@@ -18,6 +18,7 @@ os.environ.update(MUSE2API_HOME=HOME.name, MUSE2API_PROFILE_ROOT=HOME.name,
                   MUSE2API_KEY='scheduler-test', MUSE2API_AUTO_UPDATE='0')
 import app
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
+from test_media_delete import Client
 
 
 
@@ -85,5 +86,116 @@ class GenerationQueueTests(unittest.TestCase):
         self.assertEqual(task['status'],'failed');self.assertIn(task['account'],[a['id'] for a in self.accounts])
         self.assertIn('只有文字',task['last_error']);self.assertEqual(task['attempt'],1)
         self.assertGreaterEqual(task['total_elapsed'],task['elapsed']);self.assertIn('queue_elapsed',task)
+
+    def test_shared_queue_capacity_and_account_isolation(self):
+        client = Client(app.app, {"authorization": "Bearer scheduler-test"})
+        def snapshot():
+            response = asyncio.run(client.get("/v1/queue"))
+            self.assertEqual(response.status_code, 200)
+            return response.json()
+
+        def submit(path, prompt):
+            response = asyncio.run(client.post(path, {"prompt": prompt}))
+            self.assertIn(response.status_code, (200, 202), response.body)
+            return response.json()["id"]
+
+        self.assertEqual(asyncio.run(Client(app.app).get("/v1/queue")).status_code, 401)
+        self.assertEqual(snapshot(), {"capacity": 2, "maintenance": 0, "tasks": []})
+        with app.GEN_LOCK:
+            self.assertEqual(snapshot()["maintenance"], 1)
+        self.assertEqual(app.readyz()["accounts"], 3)
+        release = threading.Event()
+        started = {kind: threading.Event() for kind in ("video", "image")}
+        calls = []
+
+        def generate(*args, expect, account_id, **kwargs):
+            calls.append((expect, account_id))
+            started[expect].set()
+            if not release.wait(5):
+                raise AssertionError("test did not release generation")
+            return {"filename": "clip.mp4" if expect == "video" else "still.png",
+                    "size": 32, "kind": expect}
+
+        with patch.object(app.engine, "generate", side_effect=generate):
+            try:
+                video = submit("/v1/videos", "synthetic rotating cube")
+                image = submit("/v1/images/tasks", "synthetic still triangle")
+                for event in started.values():
+                    self.assertTrue(event.wait(2))
+                queued = submit("/v1/videos", "synthetic bouncing sphere")
+                self.assertEqual(len(calls), 2)
+                self.assertNotEqual(calls[0][1], calls[1][1])
+                self.assertEqual(app.store.get_task(queued)["status"], "queued")
+                state = snapshot()
+                self.assertEqual((state["capacity"], state["maintenance"]), (2, 0))
+                self.assertCountEqual(state["tasks"], [{"id": video, "kind": "video"},
+                                                      {"id": image, "kind": "image"},
+                                                      {"id": queued, "kind": "video"}])
+                wrong = asyncio.run(client.get("/v1/videos/" + image))
+                self.assertEqual(wrong.status_code, 404)
+            finally:
+                release.set()
+            deadline = time.monotonic() + 4
+            while snapshot()["tasks"] and time.monotonic() < deadline:
+                time.sleep(0.01)
+        for tid in (video, image, queued):
+            task = app.store.get_task(tid)
+            self.assertEqual(task["status"], "completed", task)
+            self.assertEqual(task["kind"], task["result"]["kind"])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(len({a for _, a in calls}), 3)
+        self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
+        self.assertEqual(snapshot(), {"capacity": 2, "maintenance": 0, "tasks": []})
+        for account in self.accounts[:2]:
+            app.store.mark(account["id"], False)
+        self.assertEqual(snapshot()["capacity"], 1)
+        app.store.mark(self.accounts[2]["id"], False)
+        self.assertEqual(snapshot()["capacity"], 0)
+
+    def test_terminal_media_errors_release_capacity_without_duplicate_submission(self):
+        for error, code in ((app.MuseMediaFailureError, "media_generation_failed"),
+                            (app.MuseMediaDeliveryError, "media_delivery_failed"),
+                            (app.MuseMediaTimeoutError, "media_result_timeout")):
+            with patch.object(app.engine, "generate", side_effect=error("synthetic")) as generate:
+                receipt = asyncio.run(app.create_video(app.VideoRequest(prompt="synthetic")))
+                deadline = time.monotonic() + 3
+                while app.generation_queue()["tasks"] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                task = app.store.get_task(receipt["id"])
+                self.assertEqual(task["status"], "failed")
+                self.assertEqual(task["error_code"], code)
+                generate.assert_called_once()
+                self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
+                self.assertFalse(app.GEN_LOCK.locked())
+
+    def test_account_wait_does_not_count_a_slot_twice(self):
+        task = app.store.create_task("video", "synthetic")
+        lock = app.GEN_LOCK
+        lock.acquire(task_id=task["id"])
+        try:
+            self.assertEqual(app.generation_queue()["maintenance"], 0)
+            with lock:
+                self.assertEqual(app.generation_queue()["maintenance"], 1)
+                app.store.update_task(task["id"], status="processing")
+                self.assertEqual(app.generation_queue()["maintenance"], 1)
+        finally:
+            lock.release(task_id=task["id"])
+
+    def test_browser_cleanup_precedes_account_reuse_even_after_a_retry(self):
+        closed = []
+        def cleanup():
+            closed.append(set(app.ACCOUNT_POOL.busy_accounts))
+            raise RuntimeError("synthetic cleanup failure")
+        ids = [a["id"] for a in self.accounts]
+        with patch.object(app.engine, "close_current_page", side_effect=cleanup), \
+             patch.object(app.engine, "generate", side_effect=[
+                 app.MuseAuthError("expired"), {"filename": "fixture.png"}]) as generate:
+            result, aid = app._run_generation("synthetic", "image", 30)
+        self.assertEqual(result["filename"], "fixture.png")
+        self.assertEqual(aid, ids[1])
+        self.assertEqual(closed, [{ids[0]}, {ids[1]}])
+        self.assertEqual(generate.call_count, 2)
+        self.assertFalse(app.GEN_LOCK.locked())
+        self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
 
 if __name__=="__main__":unittest.main(verbosity=2)

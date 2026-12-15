@@ -28,7 +28,7 @@ body = body.slice(0, lastBrace + 1);
 
 function makeApi({ status, text }) {
   const ctx = {
-    KEY: "test-key",
+    csrfToken: "synthetic-csrf",
     setAuth: () => {},
     fetch: async () => ({ status, ok: status >= 200 && status < 300, text: async () => text }),
   };
@@ -96,9 +96,9 @@ await run("JSON error.message and error object still handled", async () => {
   await assert.rejects(() => api2("/x"), (e) => e.message === "bad input");
 });
 
-await run("401 branch unchanged", async () => {
+await run("401 prompts for admin sign-in", async () => {
   const api = makeApi({ status: 401, text: '{"detail":"Unauthorized"}' });
-  await assert.rejects(() => api("/admin/accounts"), (e) => e.message === "API Key 未填写或填写错误");
+  await assert.rejects(() => api("/admin/accounts"), (e) => e.message === "登录已过期，请重新登录");
 });
 
 await run("success response passthrough unchanged", async () => {

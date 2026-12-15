@@ -30,16 +30,17 @@ from config import Config
 from engine import MuseEngine, MuseGenerationError
 from proxy import HTTPProxyRelay, normalize_server, request_proxies
 from store import Store
+from test_media_delete import admin_headers
 
 
-async def request(method, path, body=None):
+async def admin_request(method, path, body=None, *, headers):
     payload = json.dumps(body).encode() if body is not None else b""
     messages = []
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
              "method": method, "scheme": "http", "path": path, "raw_path": path.encode(),
              "query_string": b"", "root_path": "", "server": ("test", 80), "client": ("test", 1),
-             "headers": [(b"authorization", b"Bearer test-only"),
-                         (b"content-type", b"application/json"),
+             "headers": [(k.encode(), v.encode()) for k, v in headers.items()] +
+                        [(b"content-type", b"application/json"),
                          (b"content-length", str(len(payload)).encode())]}
 
     async def receive():
@@ -132,6 +133,8 @@ class ProxyFixture:
 
 class AccountProxyTests(unittest.TestCase):
     def test_validation_and_secret_preservation(self):
+        from functools import partial
+        request = partial(admin_request, headers=asyncio.run(admin_headers(app, HOME.name)))
         for bad in ("https://host:1080", "http://u:secret@host:80", "http://host:0",
                     "http://host:65536", "http://host/path", "http://host/?x=secret", "http://host\n"):
             with self.subTest(server=bad), self.assertRaises(ValueError):

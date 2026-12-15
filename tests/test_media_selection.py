@@ -46,6 +46,36 @@ with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ign
   # tid 已标 presentation-video，但尚无 <video>/vSrc：封面静帧不得当作命中
   engine.attachments=lambda:[{'src':'cover.jpg','vSrc':'','tid':'hatch-chat-attachment-presentation-video','hasVideo':False,'w':1280,'h':720}]
   tid_video_cover_rejected=engine._wait_attachment('',1,'video') is None
+  del engine.attachments
+  # Simulate a player created only after opening an assistant's video card.
+  page.js('''document.body.innerHTML=`
+    <aside>Failed to generate a video<button aria-label="Play" onclick="window.wrong=true">Play</button></aside>
+    <div class="group/msg chat-user-bubble"><div data-testid="hatch-chat-attachment-presentation-video">
+      <button aria-label="Play" onclick="window.wrong=true"><img src="blob:reference"></button></div></div>
+    <div class="group/msg"><div class="hatch-chat-groupable-bubble hatch-agent-bubble-bg">
+      <div data-testid="hatch-chat-attachment-presentation-video">
+        <button aria-label="Regenerate" onclick="window.wrong=true"></button>
+        <button aria-label="Play video" id="open"><img src="blob:poster"></button>
+      </div></div></div>`;
+    window.opens=0; window.wrong=false;
+    document.getElementById("open").onclick=()=>{
+      window.opens++;
+      document.body.insertAdjacentHTML("beforeend",'<div role="dialog"><video><source src="blob:clip"></video></div>');
+    };''')
+  cards = engine.attachments()
+  assert len(cards)==1 and cards[0]['videoPreview'] and cards[0]['src']=='blob:poster', cards
+  assert engine._wait_attachment('',1,'image') is None
+  assert engine._wait_attachment('blob:poster',4,'video') is None
+  assert page.js("window.opens")==0
+  result = engine._wait_attachment('',8,'video')
+  assert result and result['vSrc']=='blob:clip', result
+  assert page.js("window.opens===1 && !window.wrong")
+  page.js('''document.body.innerHTML=`<div data-testid="hatch-chat-attachment-presentation-video">
+    <video preload="none"><source src="blob:inline"></video></div>`;''')
+  assert engine._wait_attachment('',3,'video')['vSrc']=='blob:inline'
+  engine.attachments=lambda:[{'src':'blob:new','vSrc':'blob:new'}, {'src':'blob:stale','vSrc':'blob:stale'}]
+  assert engine._wait_attachment('blob:stale',3,'video')['vSrc']=='blob:new'
+  print("PASS: lazy player, nested video source, stale result and user/sidebar isolation")
   page.js('''document.body.innerHTML='<button aria-label="Download" onclick="window.wrongDownload=true">Download</button>';window.wrongDownload=false;''')
   if 'src' in inspect.signature(engine._download_fallback).parameters:
    engine._download_fallback('selected',timeout=0)
