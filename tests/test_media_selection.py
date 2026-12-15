@@ -85,10 +85,17 @@ with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ign
       document.body.insertAdjacentHTML("beforeend",'<div aria-modal="true"><video src="blob:animated-clip"></video></div>');
     };''')
   assert not engine._open_video_preview('blob:poster-2')
-  page.js('document.getElementById("animated").setAttribute("aria-label","Open animated video media-generation-16-9-16-9-demo-0-fixture.mp4")')
-  result = engine._wait_attachment('',8,'video')
-  assert result and result['vSrc']=='blob:animated-clip', result
-  assert page.js("window.opens===2 && !window.wrong")
+  for label in ('Open animated video fake.jpg', 'Delete video lemon-paper-boat-5s.mp4',
+                'Regenerate animated video lemon-paper-boat-5s.mp4', 'Open video ../file.mp4'):
+   page.js('animated.setAttribute("aria-label",%s)' % json.dumps(label))
+   assert not engine._open_video_preview('blob:poster-2'), label
+  for count, name in enumerate(('lemon-paper-boat-5s.mp4', 'media-generation-16-9-16-9-demo-0-fixture.mp4',
+                                '晴天 纸船 (1).mp4'), 2):
+   page.js('animated.setAttribute("aria-label",%s)' % json.dumps("Open animated video " + name))
+   result = engine._wait_attachment('',8,'video')
+   assert result and result['vSrc']=='blob:animated-clip', (name, result)
+   assert page.js("window.opens===%d && !window.wrong" % count)
+   page.js('document.querySelector("[aria-modal=true]").remove()')
   print("PASS: animated video filename opens only the matching poster, never the avatar or regeneration control")
   page.js('''document.body.innerHTML=`<div data-testid="hatch-chat-attachment-presentation-video">
     <video preload="none"><source src="blob:inline"></video></div>`;''')

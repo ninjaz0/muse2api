@@ -1098,9 +1098,10 @@ class MuseEngine:
             const controls = [...card.querySelectorAll('button,[role=button]')];
             const button = controls.find(b => {
                 const label = (b.getAttribute('aria-label') || b.title || b.innerText || '').trim();
-                // Muse includes the output filename on the clickable poster.
+                // Muse names the clip from the prompt or a generated ID. Match
+                // the preview action on this poster, independent of that name.
                 const namedPoster = b.contains(img) &&
-                    /^open (?:animated |generated )?video media-generation-[\w.-]+\.(?:mp4|webm|mov)$/i.test(label);
+                    /^open\s+(?:(?:animated|generated)\s+)?video\s+[^/\\\x00-\x1f]+\.(?:mp4|webm|mov)$/i.test(label);
                 return /^(?:play|open|view|preview)(?:\s+(?:generated\s+)?(?:video|clip))?$|^(?:播放|打开|预览|查看)(?:视频)?$/i.test(label)
                     || namedPoster || (!label && b.contains(img));
             });
