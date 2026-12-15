@@ -1098,8 +1098,11 @@ class MuseEngine:
             const controls = [...card.querySelectorAll('button,[role=button]')];
             const button = controls.find(b => {
                 const label = (b.getAttribute('aria-label') || b.title || b.innerText || '').trim();
+                // Muse includes the output filename on the clickable poster.
+                const namedPoster = b.contains(img) &&
+                    /^open (?:animated |generated )?video media-generation-[\w.-]+\.(?:mp4|webm|mov)$/i.test(label);
                 return /^(?:play|open|view|preview)(?:\s+(?:generated\s+)?(?:video|clip))?$|^(?:播放|打开|预览|查看)(?:视频)?$/i.test(label)
-                    || (!label && b.contains(img));
+                    || namedPoster || (!label && b.contains(img));
             });
             if(!button || button.disabled || button.getAttribute('aria-disabled')==='true') return false;
             button.click();

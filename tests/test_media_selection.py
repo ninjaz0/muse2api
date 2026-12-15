@@ -70,6 +70,26 @@ with tempfile.TemporaryDirectory(prefix='muse-media-test-', dir=Path.home(), ign
   result = engine._wait_attachment('',8,'video')
   assert result and result['vSrc']=='blob:clip', result
   assert page.js("window.opens===1 && !window.wrong")
+  # The live player uses a filename-bearing accessible name on the poster itself.
+  page.js('''document.body.innerHTML=`
+    <div class="hatch-muse-charm-media"><video src="blob:avatar"></video></div>
+    <div data-testid="hatch-chat-attachment-presentation-video">
+      <button aria-label="Open animated video media-generation-other.mp4" onclick="window.wrong=true"></button>
+      <div id="animated" role="button" aria-label="Regenerate animated video media-generation-16-9-demo.mp4">
+        <img src="blob:poster-2">
+      </div>
+    </div>`;
+    const animated=document.getElementById("animated");
+    animated.onclick=()=>{
+      window.opens++;
+      document.body.insertAdjacentHTML("beforeend",'<div aria-modal="true"><video src="blob:animated-clip"></video></div>');
+    };''')
+  assert not engine._open_video_preview('blob:poster-2')
+  page.js('document.getElementById("animated").setAttribute("aria-label","Open animated video media-generation-16-9-16-9-demo-0-fixture.mp4")')
+  result = engine._wait_attachment('',8,'video')
+  assert result and result['vSrc']=='blob:animated-clip', result
+  assert page.js("window.opens===2 && !window.wrong")
+  print("PASS: animated video filename opens only the matching poster, never the avatar or regeneration control")
   page.js('''document.body.innerHTML=`<div data-testid="hatch-chat-attachment-presentation-video">
     <video preload="none"><source src="blob:inline"></video></div>`;''')
   assert engine._wait_attachment('',3,'video')['vSrc']=='blob:inline'

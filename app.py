@@ -69,7 +69,7 @@ if not log.handlers:
     log.addHandler(_h)
 
 CFG.ensure_dirs()
-app = FastAPI(title="muse2api", version="1.7.1")
+app = FastAPI(title="muse2api", version="1.7.2")
 
 BACKEND_HOST = "backend.nvmes.com"
 MUSE_PREFIX = "/muse"
