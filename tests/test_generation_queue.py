@@ -191,7 +191,7 @@ class GenerationQueueTests(unittest.TestCase):
             check(0)
             self.assertEqual(app.readyz()["status"], "no_account")
             # Operators must still be able to test and restore the last session.
-            with lock:
+            with lock.maintenance():
                 app.store.touch_keepalive(b, True)
             check(1)
             app.store.update_account(a, enabled=True)
@@ -204,6 +204,55 @@ class GenerationQueueTests(unittest.TestCase):
         with patch.dict(os.environ, MUSE2API_CONCURRENCY="2"), \
              patch.object(app, "GEN_LOCK", app.ConcurrencyLock(Config().max_concurrency)):
             check(2)
+
+    def test_auto_can_restore_rejected_account_while_every_eligible_account_is_busy(self):
+        active, rejected, disabled = (a["id"] for a in self.accounts)
+        app.store.mark(rejected, False)
+        app.store.update_account(disabled, enabled=False)
+        task = app.store.create_task("video", "synthetic")
+        lock = app.ConcurrencyLock()
+        during = []
+
+        async def restore():
+            self.assertTrue(lock.acquire(blocking=False, task_id=task["id"]))
+            app.ACCOUNT_POOL.acquire(account_id=active, timeout=0.1)
+            try:
+                self.assertFalse(lock.acquire(blocking=False))
+                with self.assertRaises(app.HTTPException) as busy:
+                    await asyncio.wait_for(app.test_account(active), timeout=2)
+                self.assertEqual(busy.exception.status_code, 409)
+                result = await asyncio.wait_for(app.test_account(rejected), timeout=2)
+                self.assertTrue(result["ok"])
+                self.assertEqual(during, [{"capacity": 1, "maintenance": 1,
+                                           "tasks": [{"id": task["id"], "kind": "video"}]}])
+                self.assertEqual(app.ACCOUNT_POOL.busy_accounts, {active})
+                self.assertEqual(app.generation_queue()["maintenance"], 0)
+                self.assertEqual(app.generation_queue()["capacity"], 2)
+                self.assertTrue(lock.acquire(blocking=False))
+                lock.release()
+            finally:
+                app.ACCOUNT_POOL.release(active)
+                lock.release(task_id=task["id"])
+
+        with patch.object(app, "GEN_LOCK", lock), \
+             patch.object(app.engine, "refresh", side_effect=lambda *a, **kw: during.append(app.generation_queue())), \
+             patch.object(app.engine, "quota", return_value={"found": True}):
+            asyncio.run(restore())
+        self.assertFalse(lock.locked())
+        self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
+
+    def test_account_probes_respect_auto_and_manual_browser_ceilings(self):
+        for limit, ceiling in ((None, 16), (1, 1)):
+            with self.subTest(limit=limit):
+                lock = app.ConcurrencyLock(limit)
+                self.assertTrue(lock.acquire(blocking=False))
+                for _ in range(ceiling - 1):
+                    self.assertTrue(lock.acquire(blocking=False, maintenance=True))
+                self.assertFalse(lock.acquire(blocking=False, maintenance=True))
+                self.assertFalse(lock.acquire(blocking=False))
+                for _ in range(ceiling):
+                    lock.release()
+                self.assertFalse(lock.locked())
 
     def test_auto_grows_with_waiting_jobs_and_drains_after_shrink(self):
         with patch.dict(os.environ, MUSE2API_CONCURRENCY="auto"):

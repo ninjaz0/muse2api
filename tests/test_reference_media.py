@@ -203,3 +203,18 @@ with tempfile.TemporaryDirectory() as home:
         assert set(media.iterdir()) == original_files
     assert not downloaded.exists()
     print("PASS: neither blob nor download can deliver a poster as video")
+
+    # The file header takes precedence over the content type and suggested filename.
+    quicktime = mp4(5, b"qt  ")
+    for content in (quicktime, None):
+        if content is None:
+            downloaded.write_bytes(quicktime)
+        guard.extract_bytes = lambda src, expect: (content, "video/mp4", src)
+        res = guard._generate_attached("fixture", "video", float("inf"), None, None, set())
+        assert res["mime"] == "video/quicktime" and res["ext"] == ".mov", res
+        assert Path(res["path"]).suffix == ".mov" and Path(res["path"]).read_bytes() == quicktime
+    print("PASS: QuickTime results use the correct extension on both delivery paths")
+    for ext in (".avif", ".heic", ".heif"):
+        assert guard._pick_ext("image/" + ext[1:], "blob:still", "image") == ext
+    assert guard._pick_ext("", "clip.MOV?fallback=.mp4", "video") == ".mov"
+    assert guard._pick_ext("", "blob:still?preview=clip.mov", "image") == ".png"

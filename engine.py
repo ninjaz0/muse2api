@@ -2117,6 +2117,8 @@ class MuseEngine:
             if kind != expect or (mime and not mime.startswith(expect + "/")):
                 os.remove(path)
                 raise MuseMediaDeliveryError("下载结果类型不匹配，已拒绝交付")
+            if mime:
+                ext = self._pick_ext(mime, path, expect)
             name = f"{uuid.uuid4().hex}{ext}"
             dst = os.path.join(self.cfg.media_dir, name)
             shutil.move(path, dst)
@@ -2128,15 +2130,13 @@ class MuseEngine:
 
     @staticmethod
     def _pick_ext(mime: str, url: str, expect: str) -> str:
-        m = (mime or "").lower()
-        for key, ext in (("mp4", ".mp4"), ("webm", ".webm"), ("png", ".png"),
-                         ("jpeg", ".jpg"), ("jpg", ".jpg"), ("webp", ".webp"),
-                         ("gif", ".gif")):
-            if key in m:
-                return ext
-        for e in (".mp4", ".webm", ".png", ".jpg", ".webp"):
-            if e in (url or "").lower():
-                return e
+        m = (mime or "").split(";", 1)[0].strip().lower()
+        ext = REFERENCE_MIME_EXT.get(_MIME_ALIASES.get(m, m))
+        if ext and (m.startswith("image/") or ext in (".mp4", ".webm", ".mov")):
+            return ext
+        suffix = os.path.splitext((url or "").split("?", 1)[0].split("#", 1)[0])[1].lower()
+        if suffix in (".mp4", ".webm", ".mov", ".png", ".jpg", ".webp"):
+            return suffix
         return ".mp4" if expect == "video" else ".png"
 
     def _debug_dump(self, tag: str):

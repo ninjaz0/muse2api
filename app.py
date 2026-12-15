@@ -126,18 +126,19 @@ class ConcurrencyLock:
     def capacity(self, accounts: int) -> int:
         return min(self.limit, accounts)
 
-    def _has_room(self) -> bool:
-        if not self.adaptive:
+    def _has_room(self, maintenance: bool) -> bool:
+        # A rejected account does not contribute a slot until its probe succeeds.
+        # Probes still share the browser ceiling and the target account's lease.
+        if maintenance or not self.adaptive:
             return self._active_count < self.limit
-        # Even at zero capacity a session test must be able to recover the
-        # first account. Generation still requires a dispatchable account lease.
+        # Let queued work reach the account pool and report loss of the last session.
         return self._active_count < max(1, self.capacity(store.dispatchable_count()))
 
     def acquire(self, blocking: bool = True, timeout: float | None = -1,
-                *, task_id: str | None = None) -> bool:
+                *, task_id: str | None = None, maintenance: bool = False) -> bool:
         deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
         with self._condition:
-            while not self._has_room():
+            while not self._has_room(maintenance):
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if not blocking or (remaining is not None and remaining <= 0):
                     return False
@@ -168,6 +169,14 @@ class ConcurrencyLock:
     def locked(self) -> bool:
         with self._condition:
             return self._active_count > 0
+
+    @contextmanager
+    def maintenance(self):
+        self.acquire(maintenance=True)
+        try:
+            yield
+        finally:
+            self.release()
 
     def __enter__(self):
         self.acquire()
@@ -2200,7 +2209,7 @@ async def test_account(aid: str, _=Depends(auth)):
         raise HTTPException(400, "该账号没有 cookie")
 
     def _probe():
-        with GEN_LOCK, _account_operation(aid) as acc:
+        with GEN_LOCK.maintenance(), _account_operation(aid) as acc:
             try:
                 engine.start()
                 engine.refresh(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
@@ -2268,7 +2277,7 @@ def relogin(_=Depends(auth)):
     if not acc:
         raise HTTPException(400, "没有可用账号")
     try:
-        with GEN_LOCK, _account_operation(acc["id"]) as selected:
+        with GEN_LOCK.maintenance(), _account_operation(acc["id"]) as selected:
             engine.start()
             engine.refresh(selected["cookies"], selected.get("cookies_exp"), account_id=selected["id"])
             return {"ok": True, "account": selected["id"]}
@@ -2294,7 +2303,7 @@ async def query_quota(aid: str, _=Depends(auth)):
         raise HTTPException(400, "该账号没有 cookie")
 
     def _probe():
-        with GEN_LOCK, _account_operation(aid) as acc:
+        with GEN_LOCK.maintenance(), _account_operation(aid) as acc:
             engine.start()
             q = engine.quota(acc["cookies"], acc.get("cookies_exp"), account_id=aid)
             if not q.get("found"):

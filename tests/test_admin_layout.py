@@ -138,10 +138,14 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    try:page.send('Browser.close')
    except Exception:pass
    page.close()
-  try:os.killpg(proc.pid,signal.SIGTERM)
-  except ProcessLookupError:pass
-  try:proc.wait(timeout=8)
-  except subprocess.TimeoutExpired:proc.kill();proc.wait()
-  try:os.killpg(proc.pid,signal.SIGKILL)
-  except ProcessLookupError:pass
+  # Browser.close already requests shutdown. Signal only a still-running group.
+  try:proc.wait(timeout=3)
+  except subprocess.TimeoutExpired:
+   try:os.killpg(proc.pid,signal.SIGTERM)
+   except ProcessLookupError:pass
+   try:proc.wait(timeout=8)
+   except subprocess.TimeoutExpired:
+    try:os.killpg(proc.pid,signal.SIGKILL)
+    except ProcessLookupError:pass
+    proc.wait(timeout=5)
   time.sleep(.2);log.close();server.shutdown();server.server_close()
