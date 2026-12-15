@@ -113,6 +113,10 @@ class Store:
         self.tasks: dict[str, dict] = _read(cfg.tasks_file, {})
 
     # ---------- 账号 ----------
+    def dispatchable_count(self) -> int:
+        with _LOCK:
+            return sum(map(dispatchable, self.accounts))
+
     def add_account(self, cookies: dict, label: str = "",
                     cookies_exp: dict | None = None) -> dict:
         with _LOCK:
@@ -280,6 +284,15 @@ class Store:
                 "expiring": expiring, "expired": expired}
 
     # ---------- 任务 ----------
+    def queue_snapshot(self) -> tuple[int, list[dict]]:
+        """Only expose identifiers needed for the scheduler to match its own jobs."""
+        with _LOCK:
+            accounts = sum(map(dispatchable, self.accounts))
+            active = [{"id": t["id"], "kind": t["kind"]} for t in self.tasks.values()
+                      if t.get("kind") in ("image", "video")
+                      and t.get("status") in ("queued", "processing")]
+            return accounts, active
+
     def create_task(self, kind: str, prompt: str) -> dict:
         with _LOCK:
             tid = "task_" + uuid.uuid4().hex[:20]

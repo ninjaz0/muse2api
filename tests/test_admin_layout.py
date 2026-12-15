@@ -26,6 +26,7 @@ class Handler(BaseHTTPRequestHandler):
   path=urlsplit(self.path).path
   network.append({'method':'GET','path':path})
   if path in ['/','/admin']:data=html;kind='text/html; charset=utf-8'
+  elif path=='/auth/session':data={'username':'fixture','csrf_token':'synthetic-csrf'};kind='application/json'
   elif path=='/admin/accounts':data={'accounts':accounts,'stats':{'total':8,'healthy':8}};kind='application/json'
   elif path=='/admin/apikey':data={'api_key':'fixture-only'};kind='application/json'
   elif path in ['/admin/update/check','/admin/repo/status']:
@@ -36,7 +37,8 @@ class Handler(BaseHTTPRequestHandler):
     {'id':'fixture-task','kind':'video','prompt':'fixture task','status':'failed','error':'fixture failure','created_at':now-7,'account':'fixture00000','queue_elapsed':2.0,'elapsed':5.0,'total_elapsed':7.0,'attempt':1},
     {'id':'fixture-done','kind':'video','prompt':'done video','status':'completed','result':{'url':'/v1/media/deleted.mp4','bytes':4096},'created_at':now-20,'account':'fixture00001','queue_elapsed':1.0,'elapsed':9.0,'total_elapsed':10.0,'attempt':1}
    ]};kind='application/json'
-  else:data={'browser_running':True,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600}};kind='application/json'
+  else:data={'browser_running':True,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600,
+    'concurrency':{'adaptive':True,'accounts':8,'capacity':8,'limit':16}}};kind='application/json'
   body=data if isinstance(data,bytes) else json.dumps(data).encode()
   self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_POST(self):
@@ -62,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
   assert page
   page.send('Page.enable');page.send('Runtime.enable')
   page.send('Page.addScriptToEvaluateOnNewDocument',{'source':"localStorage.setItem('muse2api_lang',localStorage.getItem('muse2api_lang')||'zh');window.__confirms=[];window.confirm=(m)=>{window.__confirms.push(m);return false};window.__errors=[];window.addEventListener('error',e=>__errors.push(e.message));"})
-  page.send('Page.navigate',{'url':f'http://127.0.0.1:{server.server_port}/?key=fixture-only'})
+  page.send('Page.navigate',{'url':f'http://127.0.0.1:{server.server_port}/admin'})
   def wait(expr):
    end=time.monotonic()+15
    while time.monotonic()<end:
@@ -74,6 +76,8 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
   for lang in (['zh'] if args.probe_only else ['zh','en']):
    if lang=='en':
     page.js("localStorage.setItem('muse2api_lang','en');location.reload()");wait("document.querySelectorAll('#poolBody tr').length===8")
+   expected = 'Shared slots: 8' if lang == 'en' else '共享 8 个并发位'
+   wait("!$('generationCapacity').hidden && $('generationCapacity').textContent.includes(%s)" % json.dumps(expected))
    network.clear()
    server_state['mode']='update'
    page.js("loadRepoStatus(true)",await_promise=True)
@@ -104,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    for width in ([1920] if args.probe_only else [2560,1920,1536,1440,1366,1280,768,390,320]):
     page.send('Emulation.setDeviceMetricsOverride',{'width':width,'height':1080,'deviceScaleFactor':1,'mobile':False})
     time.sleep(.15);m=page.js(measure);print(json.dumps({'lang':lang,**m}),flush=True)
-    assert m['mainWidth']>=width-24,'Page does not fill the viewport'
+    assert m['mainWidth']==min(1280,page.js('document.documentElement.clientWidth')),'Unexpected console width'
     assert m['bodyWidth']<=width+1,'Page overflows the viewport'
     if width>=1280:assert m['tableScroll']<=m['tableWidth']+1,'Desktop account controls need horizontal scrolling'
     assert m['noteDisplay']=='table-cell' and m['noteWhiteSpace']=='normal','Notes must retain table-cell layout and wrap'
@@ -126,7 +130,7 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
     wait("$('proxyServer').value==='' && $('proxyPassword').value===''")
   if not args.probe_only:
    assert not page.js('window.__errors')
-   print('PASS: full-width layout, desktop controls, contained mobile scrolling, Chinese/English and test-without-saving')
+   print('PASS: responsive console, desktop controls, contained mobile scrolling, Chinese/English and test-without-saving')
    print('FEATURE_ERRORS',json.dumps(feature_errors),flush=True)
    assert not feature_errors,feature_errors
  finally:
@@ -134,10 +138,14 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
    try:page.send('Browser.close')
    except Exception:pass
    page.close()
-  try:os.killpg(proc.pid,signal.SIGTERM)
-  except ProcessLookupError:pass
-  try:proc.wait(timeout=8)
-  except subprocess.TimeoutExpired:proc.kill();proc.wait()
-  try:os.killpg(proc.pid,signal.SIGKILL)
-  except ProcessLookupError:pass
+  # Browser.close already requests shutdown. Signal only a still-running group.
+  try:proc.wait(timeout=3)
+  except subprocess.TimeoutExpired:
+   try:os.killpg(proc.pid,signal.SIGTERM)
+   except ProcessLookupError:pass
+   try:proc.wait(timeout=8)
+   except subprocess.TimeoutExpired:
+    try:os.killpg(proc.pid,signal.SIGKILL)
+    except ProcessLookupError:pass
+    proc.wait(timeout=5)
   time.sleep(.2);log.close();server.shutdown();server.server_close()

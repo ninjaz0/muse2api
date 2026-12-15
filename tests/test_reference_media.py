@@ -184,3 +184,37 @@ with tempfile.TemporaryDirectory() as home:
     assert Path(res["path"]).read_bytes() == result_bytes
     assert "blob:upload" in seen_baselines[1]
     print("PASS: uploaded reference is never delivered as the generated result")
+
+    # A poster reported as video/mp4 must not be saved, even via the download fallback.
+    poster = b"\x89PNG\r\n\x1a\n" + b"synthetic"
+    guard._wait_attachment = lambda *args, **kw: {"vSrc": "blob:clip", "hasVideo": True}
+    original_files = set(media.iterdir())
+    downloaded = Path(home, "mislabelled.mp4")
+    downloaded.write_bytes(poster)
+    guard._download_fallback = lambda *args, **kw: str(downloaded)
+    for content in (poster, None):
+        guard.extract_bytes = lambda src, expect: (content, "video/mp4", src)
+        try:
+            guard._generate_attached("fixture", "video", float("inf"), None, None, set())
+        except app.MuseMediaDeliveryError:
+            pass
+        else:
+            raise AssertionError("poster was accepted as a video")
+        assert set(media.iterdir()) == original_files
+    assert not downloaded.exists()
+    print("PASS: neither blob nor download can deliver a poster as video")
+
+    # The file header takes precedence over the content type and suggested filename.
+    quicktime = mp4(5, b"qt  ")
+    for content in (quicktime, None):
+        if content is None:
+            downloaded.write_bytes(quicktime)
+        guard.extract_bytes = lambda src, expect: (content, "video/mp4", src)
+        res = guard._generate_attached("fixture", "video", float("inf"), None, None, set())
+        assert res["mime"] == "video/quicktime" and res["ext"] == ".mov", res
+        assert Path(res["path"]).suffix == ".mov" and Path(res["path"]).read_bytes() == quicktime
+    print("PASS: QuickTime results use the correct extension on both delivery paths")
+    for ext in (".avif", ".heic", ".heif"):
+        assert guard._pick_ext("image/" + ext[1:], "blob:still", "image") == ext
+    assert guard._pick_ext("", "clip.MOV?fallback=.mp4", "video") == ".mov"
+    assert guard._pick_ext("", "blob:still?preview=clip.mov", "image") == ".png"

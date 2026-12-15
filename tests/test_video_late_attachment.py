@@ -16,12 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 def load_waiter(path):
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     engine = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "MuseEngine")
-    names = {"_wait_attachment", "_clean_model_text", "_media_refusal_text", "_media_status_pending"}
+    names = {"_wait_attachment", "_clean_model_text", "_media_refusal_text", "_media_status_pending", "_media_failed"}
     methods = [n for n in engine.body if isinstance(n, ast.FunctionDef) and n.name in names]
     module = ast.Module(body=[
         ast.ClassDef(name="MuseGenerationError", bases=[ast.Name(id="RuntimeError", ctx=ast.Load())],
                      keywords=[], body=[ast.Pass()], decorator_list=[]),
         ast.ClassDef(name="MuseModelRefusalError", bases=[ast.Name(id="MuseGenerationError", ctx=ast.Load())],
+                     keywords=[], body=[ast.Pass()], decorator_list=[]),
+        ast.ClassDef(name="MuseMediaFailureError", bases=[ast.Name(id="MuseModelRefusalError", ctx=ast.Load())],
                      keywords=[], body=[ast.Pass()], decorator_list=[]),
         ast.ClassDef(name="Waiter", bases=[], keywords=[], body=methods, decorator_list=[]),
     ], type_ignores=[])
@@ -72,6 +74,8 @@ def cases(source):
             result[f"{label}_{delay}"] = scenario(source, text, ready_at=delay)
     result["claim_no_attachment"] = scenario(source, cn, ready_at=None, timeout=45)
     result["claim_only_cover"] = scenario(source, cn, ready_at=None, timeout=45, cover=True)
+    result["failed_with_cover"] = scenario(source, "Failed to generate a video", ready_at=None, cover=True)
+    result["recovered"] = scenario(source, "Failed to generate a video", later_text=(4, en), cover=True)
     result["stop_lifecycle"] = scenario(source, cn, ready_at=30, stop_until=20)
     refusal = "视频没生成成功：你这个账号所在的国家/地区目前不支持视频生成。"
     result["explicit_refusal"] = scenario(source, refusal)
@@ -102,6 +106,10 @@ def main():
             assert item["elapsed"] >= int(name.rsplit("_", 1)[1]), (name, item)
         elif name in ("claim_no_attachment", "claim_only_cover"):
             assert item["outcome"] == "timeout" and 45 <= item["elapsed"] < 46, (name, item)
+        elif name == "failed_with_cover":
+            assert item["outcome"] == "MuseMediaFailureError" and item["elapsed"] < 10, item
+        elif name == "recovered":
+            assert item["outcome"] == "video", item
         elif name == "stop_lifecycle":
             assert item["outcome"] == "video" and item["elapsed"] >= 30, (name, item)
         else:
