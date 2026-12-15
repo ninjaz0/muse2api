@@ -113,6 +113,10 @@ class Store:
         self.tasks: dict[str, dict] = _read(cfg.tasks_file, {})
 
     # ---------- 账号 ----------
+    def dispatchable_count(self) -> int:
+        with _LOCK:
+            return sum(map(dispatchable, self.accounts))
+
     def add_account(self, cookies: dict, label: str = "",
                     cookies_exp: dict | None = None) -> dict:
         with _LOCK:

@@ -327,6 +327,7 @@ input[type=text],input[type=number],.proxy-dialog input[type=password],textarea,
 
     <div class="card" id="generationQueuePanel">
       <h3>排队与生成时限</h3>
+      <div class="hint" id="generationCapacity" hidden></div>
       <div class="hint">排队不占用生成时限。任务获得并发槽位和账号后开始计算生成时间；重试时等待账号也不计入。</div>
       <form id="generationQueueForm" onsubmit="event.preventDefault();saveGenerationQueue()">
         <div class="row"><div style="max-width:340px"><label for="generationQueueTimeout">独立排队时限（秒，0 为不限）</label><input id="generationQueueTimeout" type="number" min="0" max="86400" required value="3600"></div></div>
@@ -2164,6 +2165,14 @@ let generationQueueLoaded = false;
 function renderGenerationQueue(settings, config) {
   if (!settings || !$('generationQueueTimeout')) return;
   if (!generationQueueLoaded) { $('generationQueueTimeout').value = settings.queue_timeout; generationQueueLoaded = true; }
+  if (config?.concurrency) {
+    const {adaptive, accounts, capacity, limit} = config.concurrency;
+    const label = $('generationCapacity');
+    label.textContent = LANG === 'en'
+      ? `Shared slots: ${capacity} · Eligible accounts: ${accounts} · ${adaptive ? 'Automatic' : 'Manual'} limit ${limit}`
+      : `图片与视频共享 ${capacity} 个并发位 · 可用账号 ${accounts} 个 · ${adaptive ? '自动调整，最多' : '手动上限'} ${limit} 个`;
+    label.hidden = false;
+  }
   if (config && $('generationQueueSummary')) {
     $('generationQueueSummary').textContent = LANG === 'en'
       ? `Execution budget: video ${config.video_timeout}s · image ${config.image_timeout}s`

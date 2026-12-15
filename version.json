@@ -1,8 +1,9 @@
 {
-  "version": "1.7.3",
+  "version": "1.7.4",
   "updated_at": "2026-12-15",
   "repo": "https://github.com/ninjaz0/muse2api",
   "highlights": [
+    "自动按可用账号数调整图片、视频共享并发，管理页显示实时容量。保留手动上限。",
     "自动打开本次生成的视频封面，支持按内容命名的成片和带中文或空格的文件名。",
     "图片和视频共用真实并发容量，调度端可通过 /v1/queue 查询占用。支持打开视频预览获取成片，区分生成失败和取回超时。",
     "仍使用旧版扩展的用户请在每个浏览器个人资料中手动升级至 1.0.3。",
@@ -10,6 +11,7 @@
     "精简管理后台为账号池、Cookie 导入、任务记录与接口配置，下线本地媒体库浏览接口。"
   ],
   "highlights_en": [
+    "Scale shared generation slots with eligible accounts and display current capacity in the console. Explicit numeric limits remain supported.",
     "Open the matching video poster for descriptive filenames, including spaces and non-ASCII characters.",
     "Report shared image and video capacity at /v1/queue, open delayed video players and distinguish failed generations from delivery timeouts.",
     "If using an older extension, manually update to 1.0.3 in every browser profile.",

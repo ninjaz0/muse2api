@@ -37,7 +37,8 @@ class Handler(BaseHTTPRequestHandler):
     {'id':'fixture-task','kind':'video','prompt':'fixture task','status':'failed','error':'fixture failure','created_at':now-7,'account':'fixture00000','queue_elapsed':2.0,'elapsed':5.0,'total_elapsed':7.0,'attempt':1},
     {'id':'fixture-done','kind':'video','prompt':'done video','status':'completed','result':{'url':'/v1/media/deleted.mp4','bytes':4096},'created_at':now-20,'account':'fixture00001','queue_elapsed':1.0,'elapsed':9.0,'total_elapsed':10.0,'attempt':1}
    ]};kind='application/json'
-  else:data={'browser_running':True,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600}};kind='application/json'
+  else:data={'browser_running':True,'status':'ok','generation_queue':{'queue_timeout':3600},'config':{'image_timeout':240,'video_timeout':600,
+    'concurrency':{'adaptive':True,'accounts':8,'capacity':8,'limit':16}}};kind='application/json'
   body=data if isinstance(data,bytes) else json.dumps(data).encode()
   self.send_response(200);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
  def do_POST(self):
@@ -75,6 +76,8 @@ with tempfile.TemporaryDirectory(prefix='muse-layout-',dir=Path.home()) as home:
   for lang in (['zh'] if args.probe_only else ['zh','en']):
    if lang=='en':
     page.js("localStorage.setItem('muse2api_lang','en');location.reload()");wait("document.querySelectorAll('#poolBody tr').length===8")
+   expected = 'Shared slots: 8' if lang == 'en' else '共享 8 个并发位'
+   wait("!$('generationCapacity').hidden && $('generationCapacity').textContent.includes(%s)" % json.dumps(expected))
    network.clear()
    server_state['mode']='update'
    page.js("loadRepoStatus(true)",await_promise=True)

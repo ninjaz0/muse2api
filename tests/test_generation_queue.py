@@ -17,8 +17,9 @@ HOME = tempfile.TemporaryDirectory(prefix='muse-scheduler-test-')
 os.environ.update(MUSE2API_HOME=HOME.name, MUSE2API_PROFILE_ROOT=HOME.name,
                   MUSE2API_KEY='scheduler-test', MUSE2API_AUTO_UPDATE='0')
 import app
+from config import Config
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
-from test_media_delete import Client
+from test_media_delete import Client, admin_headers
 
 
 
@@ -167,6 +168,107 @@ class GenerationQueueTests(unittest.TestCase):
                 generate.assert_called_once()
                 self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
                 self.assertFalse(app.GEN_LOCK.locked())
+
+    def test_auto_capacity_tracks_account_lifecycle_and_numeric_overrides(self):
+        with patch.dict(os.environ, MUSE2API_CONCURRENCY="auto"):
+            lock = app.ConcurrencyLock(Config().max_concurrency)
+        client = Client(app.app, {"authorization": "Bearer scheduler-test"})
+        admin = Client(app.app, asyncio.run(admin_headers(app, HOME.name)))
+
+        def check(expected):
+            queue = asyncio.run(client.get("/v1/queue")).json()
+            self.assertEqual(queue["capacity"], expected)
+            status = asyncio.run(admin.get("/admin/status")).json()
+            self.assertEqual(status["config"]["concurrency"]["capacity"], expected)
+
+        with patch.object(app, "GEN_LOCK", lock):
+            check(3)
+            a, b, c = (x["id"] for x in self.accounts)
+            app.store.update_account(a, enabled=False)
+            app.store.mark(b, False)
+            check(1)
+            app.store.update_account(c, cookies={})
+            check(0)
+            self.assertEqual(app.readyz()["status"], "no_account")
+            # Operators must still be able to test and restore the last session.
+            with lock:
+                app.store.touch_keepalive(b, True)
+            check(1)
+            app.store.update_account(a, enabled=True)
+            app.store.delete_account(c)
+            check(2)
+            for i in range(15):
+                app.store.add_account({"hatch_sess": f"synthetic-{i}"})
+            self.assertEqual(app.readyz()["accounts"], 17)
+            check(16)
+        with patch.dict(os.environ, MUSE2API_CONCURRENCY="2"), \
+             patch.object(app, "GEN_LOCK", app.ConcurrencyLock(Config().max_concurrency)):
+            check(2)
+
+    def test_auto_grows_with_waiting_jobs_and_drains_after_shrink(self):
+        with patch.dict(os.environ, MUSE2API_CONCURRENCY="auto"):
+            lock = app.ConcurrencyLock(Config().max_concurrency)
+        client = Client(app.app, {"authorization": "Bearer scheduler-test"})
+        release = {n: threading.Event() for n in range(6)}
+        started = {n: threading.Event() for n in range(6)}
+        leases = {}
+        jobs = []
+
+        def submit(n):
+            path = "/v1/videos" if n % 2 else "/v1/images/tasks"
+            result = asyncio.run(client.post(path, {"prompt": f"fixture-{n}-shape"}))
+            self.assertIn(result.status_code, (200, 202), result.body)
+            jobs.append(result.json()["id"])
+
+        def generate(cookies, prompt, *, expect, account_id, **kw):
+            n = next(i for i in release if f"fixture-{i}-shape" in prompt)
+            leases[n] = account_id
+            started[n].set()
+            if not release[n].wait(12):
+                raise AssertionError("fixture timed out")
+            return {"filename": "clip.mp4" if expect=="video" else "still.png",
+                    "size": 32, "kind": expect}
+
+        def wait_done(indices):
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                if all(app.store.get_task(jobs[i])["status"]=="completed" for i in indices):
+                    return
+                time.sleep(0.01)
+            self.fail("generation did not finish")
+
+        with patch.object(app, "GEN_LOCK", lock), patch.object(app.engine, "generate", side_effect=generate):
+            try:
+                for i in range(3):
+                    submit(i)
+                    self.assertTrue(started[i].wait(3))
+                for i in (3, 4):
+                    submit(i)
+                    self.assertFalse(started[i].wait(0.1))
+                    app.store.add_account({"hatch_sess": f"extra-{i}"})
+                    self.assertTrue(started[i].wait(3))
+                self.assertEqual(len(set(leases.values())), 5)
+                self.assertEqual(app.generation_queue()["capacity"], 5)
+                # Disable two busy accounts. Finishing a healthy job frees its
+                # account, but total occupancy must first drain below three.
+                app.store.update_account(leases[0], enabled=False)
+                app.store.mark(leases[1], False)
+                self.assertEqual(app.generation_queue()["capacity"], 3)
+                submit(5)
+                for i in (2, 3):
+                    release[i].set()
+                    wait_done([i])
+                    self.assertFalse(started[5].wait(0.15))
+                release[4].set()
+                self.assertTrue(started[5].wait(3))
+                self.assertNotIn(leases[5], (leases[0], leases[1]))
+            finally:
+                for event in release.values():
+                    event.set()
+                wait_done(range(len(jobs)))
+            self.assertEqual(len(leases), 6)
+            self.assertFalse(lock.locked())
+            self.assertFalse(app.ACCOUNT_POOL.busy_accounts)
 
     def test_account_wait_does_not_count_a_slot_twice(self):
         task = app.store.create_task("video", "synthetic")

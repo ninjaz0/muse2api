@@ -69,7 +69,7 @@ if not log.handlers:
     log.addHandler(_h)
 
 CFG.ensure_dirs()
-app = FastAPI(title="muse2api", version="1.7.3")
+app = FastAPI(title="muse2api", version="1.7.4")
 
 BACKEND_HOST = "backend.nvmes.com"
 MUSE_PREFIX = "/muse"
@@ -111,48 +111,62 @@ engine = MuseEngine(CFG)
 engine.proxy_resolver = lambda aid: (store.get_account(aid) or {}).get("proxy")
 
 
+AUTO_CONCURRENCY_CEILING = 16  # Shared limit in the Muse platform plugin.
+
+
 class ConcurrencyLock:
-    """多账号并发调度锁。
-    由 CFG.max_concurrency 限制最大并发槽位；
-    同时提供与标准 Lock 兼容的 acquire / release / locked 接口，
-    确保向下兼容历史单锁断言与管理端操作。"""
-    def __init__(self, limit: int = 2):
-        self.limit = max(1, limit)
-        self._sem = threading.Semaphore(self.limit)
-        self._count_lock = threading.Lock()
+    """Admission control shared by generation, chat and browser maintenance."""
+    def __init__(self, limit: int | None = None):
+        self.adaptive = limit is None
+        self.limit = AUTO_CONCURRENCY_CEILING if limit is None else max(1, limit)
+        self._condition = threading.Condition()
         self._active_count = 0
         self._task_slots: set[str] = set()
 
+    def capacity(self, accounts: int) -> int:
+        return min(self.limit, accounts)
+
+    def _has_room(self) -> bool:
+        if not self.adaptive:
+            return self._active_count < self.limit
+        # Even at zero capacity a session test must be able to recover the
+        # first account. Generation still requires a dispatchable account lease.
+        return self._active_count < max(1, self.capacity(store.dispatchable_count()))
+
     def acquire(self, blocking: bool = True, timeout: float | None = -1,
                 *, task_id: str | None = None) -> bool:
-        if timeout is None:
-            timeout = -1
-        if timeout < 0:
-            ok = self._sem.acquire(blocking=blocking)
-        else:
-            ok = self._sem.acquire(blocking=blocking, timeout=timeout)
-        if ok:
-            with self._count_lock:
-                self._active_count += 1
-                if task_id:
-                    self._task_slots.add(task_id)
-        return ok
+        deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
+        with self._condition:
+            while not self._has_room():
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if not blocking or (remaining is not None and remaining <= 0):
+                    return False
+                # An import or session recovery can add capacity without a
+                # release. Recheck at the same cadence as account leasing.
+                if self.adaptive:
+                    remaining = 0.5 if remaining is None else min(remaining, 0.5)
+                self._condition.wait(remaining)
+            self._active_count += 1
+            if task_id:
+                self._task_slots.add(task_id)
+            return True
 
     def release(self, *, task_id: str | None = None):
-        with self._count_lock:
-            if self._active_count > 0:
-                self._active_count -= 1
+        with self._condition:
+            if not self._active_count:
+                raise RuntimeError("No concurrency slot to release")
+            self._active_count -= 1
             if task_id:
                 self._task_slots.discard(task_id)
-        self._sem.release()
+            self._condition.notify()
 
     def unlisted_slots(self, tasks: list[dict]) -> int:
         # A task can already hold a slot while it is still waiting for an account.
-        with self._count_lock:
+        with self._condition:
             return self._active_count - len(self._task_slots.intersection(t["id"] for t in tasks))
 
     def locked(self) -> bool:
-        with self._count_lock:
+        with self._condition:
             return self._active_count > 0
 
     def __enter__(self):
@@ -1318,7 +1332,7 @@ def healthz():
 
 @app.get("/readyz")
 def readyz():
-    capacity = sum(map(dispatchable, store.accounts))
+    capacity = store.dispatchable_count()
     return {"status": "ready" if capacity else "no_account",
             "accounts": capacity,
             "browser_running": bool(engine.proc and engine.proc.poll() is None)}
@@ -1334,7 +1348,7 @@ def generation_queue(_=Depends(auth)):
     accounts, tasks = store.queue_snapshot()
     # Async jobs are matched by id downstream. Chat, synchronous images and
     # maintenance occupy slots too, but have no task id to match.
-    return {"capacity": min(GEN_LOCK.limit, accounts),
+    return {"capacity": GEN_LOCK.capacity(accounts),
             "maintenance": GEN_LOCK.unlisted_slots(tasks),
             "tasks": tasks}
 
@@ -2012,6 +2026,7 @@ def _clear_media_thumbnail(name: str):
 @app.get("/admin/status")
 def admin_status(request: Request, _=Depends(auth)):
     base = _public_base(request)
+    eligible = store.dispatchable_count()
     return {
         "accounts": store.list_accounts(),
         "stats": store.stats(),
@@ -2021,6 +2036,8 @@ def admin_status(request: Request, _=Depends(auth)):
         "essential_cookies": list(ESSENTIAL_COOKIES),
         "base_url": f"{base}/v1" if base else "",
         "config": {"site": CFG.site_url, "cdp_port": CFG.cdp_port,
+                   "concurrency": {"adaptive": GEN_LOCK.adaptive, "limit": GEN_LOCK.limit,
+                                   "accounts": eligible, "capacity": GEN_LOCK.capacity(eligible)},
                    "image_timeout": CFG.image_timeout,
                    "video_timeout": CFG.video_timeout,
                    "host": CFG.host, "port": CFG.port,
